@@ -7,7 +7,11 @@
     <link rel="stylesheet" href="/style.css" />
     <link rel="icon" href="/pan.svg" />
     <script defer src="/menu.js"></script>
+    <script defer src="/talk.js"></script>
+    <script defer src="/kitchen.js"></script>
     <script defer src="/app.js"></script>
+    <script defer src="/devices.js"></script>
+    <script defer src="/setup.js"></script>
   </head>
   <body>
     <header>
@@ -25,6 +29,7 @@
         <button id="connect" class="outline right">Connect desktop</button>
         <button id="sound" class="outline" aria-pressed="true">Voice on</button>
         <button id="settings" class="outline">Devices</button>
+        <button id="help" class="outline">Setup &amp; tests</button>
       </div>
     </header>
     <main>
@@ -33,18 +38,26 @@
           <p class="eyebrow">Dinner for 3–4</p>
           <h1>Christmas Eve</h1>
         </div>
-        <div class="overview"><span id="progress"></span><progress id="done"></progress></div>
+        <div class="overview">
+          <span id="progress"></span><progress id="done" aria-labelledby="progress"></progress>
+        </div>
         <button id="reset" class="plain">Reset</button>
       </div>
       <div class="layout">
         <aside class="card dishes">
           <h2>Service order</h2>
-          <nav id="list"></nav>
+          <nav id="list" aria-label="Select a dish"></nav>
           <div class="foot">Select any dish to switch stations. Check each step as you finish.</div>
         </aside>
         <section class="station">
           <div class="camera">
-            <video muted playsinline autoplay id="video"></video>
+            <video
+              aria-label="Live kitchen camera, silent preview"
+              muted
+              playsinline
+              autoplay
+              id="video"
+            ></video>
             <div id="standby">
               <img src="/pan.svg" width="156" alt="" /><b>Counter camera</b
               ><span>Connect your Osmo in Webcam mode</span>
@@ -61,7 +74,7 @@
               <h2>Chef’s ear</h2>
               <button class="plain right" id="stop">Stop reply</button>
             </div>
-            <div id="messages" role="log" aria-live="polite"></div>
+            <div id="messages" role="log" aria-label="Conversation" tabindex="0" aria-live="off"></div>
             <form id="question">
               <input
                 id="ask"
@@ -72,19 +85,28 @@
               /><button>Ask</button>
             </form>
             <div class="row audio">
-              <button id="mic" disabled>Start listening</button
-              ><span id="voice">Loading voice models</span>
+              <button id="mic" disabled aria-pressed="false">Start listening</button>
+              <span id="voice">Loading voice models</span>
+              <meter
+                class="right"
+                min="0"
+                max="100"
+                value="0"
+                id="level"
+                aria-label="Microphone level"
+              ></meter>
             </div>
           </div>
         </section>
         <section class="rail">
-          <div class="card current">
+          <div class="card current" aria-live="polite" aria-atomic="true">
             <div class="row">
               <p class="eyebrow" id="step"></p>
               <button class="plain right" id="read">Read aloud</button>
             </div>
             <h2 id="dish"></h2>
             <p id="instruction"></p>
+            <button class="outline" id="suggest" hidden>Start suggested timer</button>
             <div class="row">
               <button id="prev" class="outline">Back</button><button id="next">Finish step</button>
             </div>
@@ -94,12 +116,13 @@
               <h2>Timers</h2>
               <button id="add" class="plain right">+ Custom</button>
             </div>
+            <button class="outline" id="arm" hidden>Enable timer sounds</button>
             <div id="clocks" aria-live="off"></div>
             <div class="row presets">
               <button data-min="1">1 min</button><button data-min="5">5 min</button
               ><button data-min="15">15 min</button><button data-min="60">1 hr</button>
             </div>
-            <p class="foot">Keep this tab open and the laptop awake.</p>
+            <p class="foot">Keep the tab open and laptop awake.</p>
           </div>
           <div class="stats">
             <strong>Last response</strong><span id="perf">Waiting for first question</span>
@@ -107,7 +130,62 @@
         </section>
       </div>
     </main>
-    <dialog id="devices">
+    <div class="sr" id="announce" role="status" aria-atomic="true"></div>
+    <dialog id="guide" aria-label="Setup and tests">
+      <form method="dialog" class="row">
+        <h2>Before you cook</h2>
+        <button class="plain right">Close</button>
+      </form>
+      <p id="setupNote">
+        Start Solo on one PC, or pair Kitchen with Desktop. You can follow the recipes and use timers
+        immediately.
+      </p>
+      <ol id="checklist">
+        <li id="modelCheck">Checking the model…</li>
+        <li id="voiceCheck">Checking local speech…</li>
+        <li id="camCheck">Start the camera to check framing.</li>
+        <li id="micCheck">Start listening and watch the level meter.</li>
+      </ol>
+      <div class="row">
+        <button id="goDevices" class="outline">Devices</button
+        ><button id="goPair" class="outline">Connection</button>
+      </div>
+      <h3>Rehearsal</h3>
+      <p>
+        Time speech, connection, text and a generated image at your selected resolution. No microphone or
+        camera needed. The test pauses listening and Watch. Keep voice on to hear the test sentence.
+      </p>
+      <div class="row">
+        <button id="bench">Run checks</button
+        ><button id="copy" class="outline" disabled>Copy results</button>
+      </div>
+      <pre id="report" role="status"></pre>
+      <details>
+        <summary>Session performance</summary>
+        <p>
+          Median times for the last 30 completed requests. Voice timing starts after the listening pause.
+          Copy results includes these numbers without chat text, audio, images or keys.
+        </p>
+        <pre id="sessionStats"></pre>
+      </details>
+      <details>
+        <summary>Voice commands and shortcuts</summary>
+        <ul>
+          <li>“Read the current step” or “Finish step”</li>
+          <li>“Start suggested timer” or “What can I do while I wait?”</li>
+          <li>“Switch to duck” or “Ingredients for the gratin”</li>
+          <li>“Set a timer for 1 minute and 30 seconds for carrots”</li>
+          <li>“Check the carrots timer” or “Cancel the carrots timer”</li>
+          <li>“Look at these slices. Are they even?”</li>
+        </ul>
+        <p>
+          Escape stops a reply. With listening on, click the page background and hold Space to speak.
+          Enable voice interruption in Devices when using headphones.
+        </p>
+      </details>
+      <button id="large" class="outline" aria-pressed="false">Large controls</button>
+    </dialog>
+    <dialog id="devices" aria-label="Kitchen devices">
       <form method="dialog" class="row">
         <h2>Kitchen devices</h2>
         <button class="plain right">Close</button>
@@ -128,14 +206,53 @@
         again to use the new device.
       </p>
       <button id="testVoice">Test voice</button>
-      <p id="devStatus"></p>
+      <p id="devStatus" role="status"></p>
+      <label
+        >Send a snapshot<select id="frameMode">
+          <option value="auto">Auto · visual questions</option>
+          <option value="manual">Manual · Check this only</option>
+          <option value="always">With every AI question</option>
+        </select></label
+      >
+      <label
+        >Image detail<select id="detail">
+          <option value="512">Balanced · 512 px</option>
+          <option value="384">Fast · 384 px</option>
+          <option value="896">Detailed · 896 px</option>
+        </select></label
+      >
+      <label
+        >Listening mode<select id="listenMode">
+          <option value="auto">Hands-free conversation</option>
+          <option value="button">Only while holding Space</option>
+        </select></label
+      >
+      <label
+        >Microphone sensitivity<select id="sensitivity">
+          <option value="0.018">Normal</option>
+          <option value="0.008">High · quiet speech</option>
+          <option value="0.042">Low · noisy kitchen</option>
+        </select></label
+      >
+      <label
+        >Wait after speech<select id="pauseLength">
+          <option value="24">Short · 480 ms</option>
+          <option value="38">Medium · 760 ms</option>
+          <option value="55">Long · 1.1 s</option>
+        </select></label
+      >
+      <label class="toggle"><input id="interrupt" type="checkbox" />Allow voice interruption</label>
+      <p>
+        Best with headphones. Cutlery or nearby voices may interrupt a reply. Watch mode is separate and
+        always uses the camera when active.
+      </p>
     </dialog>
-    <dialog id="network">
+    <dialog id="network" aria-label="Desktop connection">
       <form method="dialog" class="row">
         <h2>Desktop connection</h2>
         <button class="plain right">Close</button>
       </form>
-      <p>
+      <p id="pairHelp">
         Run Desktop.cmd on your PC. Paste its private LAN pairing line here. Both clocks must be
         accurate.
       </p>
@@ -159,7 +276,7 @@
         test.
       </p>
     </dialog>
-    <dialog id="custom">
+    <dialog id="custom" aria-label="New timer">
       <form method="dialog" class="row">
         <h2>New timer</h2>
         <button class="plain right">Close</button>

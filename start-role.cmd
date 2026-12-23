@@ -1,7 +1,12 @@
 @echo off
 setlocal
 set "HOME_DIR=%USERPROFILE%\.mise-kitchen"
-set "ENV_DIR=%HOME_DIR%\%1-v1"
+set "DEPS=kitchen"
+if "%1"=="desktop" set "DEPS=desktop"
+set "ENV_DIR=%HOME_DIR%\%DEPS%-v1"
+set "PYTHONUTF8=1"
+echo Mise 0.2 - %1 %2
+echo Leave this window open. First launch downloads local components.
 set "UV=%HOME_DIR%\uv.exe"
 if not exist "%HOME_DIR%" mkdir "%HOME_DIR%"
 if not exist "%UV%" (
@@ -13,8 +18,8 @@ if not exist "%ENV_DIR%\Scripts\python.exe" (
  "%UV%" venv --python 3.12 "%ENV_DIR%" || exit /b 1
 )
 if not exist "%ENV_DIR%\installed-v1" (
- "%UV%" pip install --only-binary :all: --python "%ENV_DIR%\Scripts\python.exe" -r "%1.txt" || exit /b 1
+ "%UV%" pip install --only-binary :all: --python "%ENV_DIR%\Scripts\python.exe" -r "%DEPS%.txt" || exit /b 1
  echo ready>"%ENV_DIR%\installed-v1"
 )
-"%ENV_DIR%\Scripts\python.exe" -u app.py %1
+"%ENV_DIR%\Scripts\python.exe" -u app.py %1 %2
 exit /b %errorlevel%

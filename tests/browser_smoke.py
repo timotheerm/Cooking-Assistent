@@ -23,6 +23,12 @@ class Stub:
     status = "Ready"
 
     @staticmethod
+    def stream(data):
+        result = Stub.call("ask", data)
+        yield {"delta": result["text"]}
+        yield {"done": True, "model_ms": 11, "tokens_s": 50}
+
+    @staticmethod
     def call(op, payload=None):
         if op == "ping":
             return {"ok": True}
@@ -38,6 +44,8 @@ def test_ui():
         sync_playwright() as pw,
     ):
         server.speech = server.link = Stub()
+        server.solo = False
+        server.model_status = ""
         threading.Thread(target=server.serve_forever, daemon=True).start()
         browser = pw.chromium.launch(
             executable_path=os.getenv("MISE_CHROME"),
@@ -57,7 +65,9 @@ def test_ui():
             page.click("#camera")
             page.wait_for_selector("#live.active")
             page.click("#look")
-            page.get_by_text("Frame received.", exact=False).wait_for()
+            page.locator("#messages").get_by_text(
+                "Frame received.", exact=False
+            ).wait_for()
             page.click("#next")
             page.fill("#ask", "Set a timer for 1.5 minutes.")
             page.click("#question button")

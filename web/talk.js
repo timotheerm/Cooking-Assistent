@@ -1,0 +1,185 @@
+"use strict"
+// One spoken response at a time. Request the next sentence while the previous one plays.
+let generation = 0,
+  speaking = false,
+  output = null,
+  playTail = Promise.resolve(),
+  pendingSpeech = 0
+let job = null,
+  measurement = null
+function stopSpeech() {
+  generation++
+  if (output) {
+    output.stop()
+    output = null
+  }
+  pendingSpeech = 0
+  speaking = false
+  playTail = Promise.resolve()
+}
+function cancelTurn() {
+  turn++
+  stopSpeech()
+  if (job) {
+    const id = job.id
+    job.controller.abort()
+    api("cancel", { job: id }, 4000).catch(() => {})
+    job = null
+  }
+  busy = false
+  setBusy()
+}
+function showStats(m) {
+  if (measurement !== m) return
+  const fields = []
+  if (m.stt) fields.push("Speech in " + m.stt)
+  if (m.kind) fields.push(m.kind)
+  if (m.first) fields.push("First text " + m.first)
+  if (m.voice) fields.push("First audio " + m.voice)
+  if (m.total) fields.push("Full text " + m.total)
+  if (m.rate) fields.push(m.rate + " tok/s")
+  $("perf").textContent = fields.join(" · ")
+}
+function speakPart(text, token, stats) {
+  if (!text.trim() || token !== generation || !voiceReady || !sound) return
+  speaking = true
+  pendingSpeech++
+  const play = api("speak", { text: text.trim() }, 30000)
+    .then((b) => b.arrayBuffer())
+    .then((b) => ctx.decodeAudioData(b))
+    .catch(() => null)
+  playTail = playTail
+    .then(async () => {
+      const buffer = await play
+      if (token !== generation) return
+      if (!buffer) throw Error("Voice failed")
+      if (ctx.state === "suspended") await ctx.resume()
+      if (token !== generation) return
+      const node = (output = ctx.createBufferSource())
+      node.buffer = buffer
+      node.connect(ctx.destination)
+      await new Promise((resolve) => {
+        node.onended = resolve
+        node.start()
+        if (stats && !stats.voice) {
+          stats.voice = elapsed(stats.start)
+          showStats(stats)
+        }
+      })
+      node.disconnect()
+      if (token === generation) {
+        output = null
+        speaking = --pendingSpeech > 0
+      }
+    })
+    .catch(() => {
+      if (token === generation) {
+        stopSpeech()
+        line("Playback failed. Try Test voice in Devices.", "Audio")
+      }
+    })
+}
+function say(text, stats = null) {
+  stopSpeech()
+  if (!ctx || !sound) return
+  speakPart(text, generation, stats)
+}
+async function* responseEvents(data, signal) {
+  const r = await fetch("/stream", {
+    method: "POST",
+    headers: { "X-Mise": "1" },
+    body: JSON.stringify(data),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(100000)]),
+  })
+  if (!r.ok) throw Error("Connection failed. Restart both apps with the same version.")
+  const stream = r.body.pipeThrough(new TextDecoderStream()).getReader()
+  let rest = ""
+  try {
+    while (true) {
+      const { value, done } = await stream.read()
+      if (done) break
+      const rows = (rest + value).split("\n")
+      rest = rows.pop()
+      for (const row of rows) {
+        const part = JSON.parse(row)
+        if (part.error) throw Error(part.error)
+        yield part
+        if (part.done) return
+      }
+    }
+    throw Error("Incomplete answer. Try again.")
+  } finally {
+    stream.cancel().catch(() => {})
+  }
+}
+// Don't pronounce unfinished decimals, measurements or arbitrary token fragments.
+function sentenceEnd(text) {
+  const found = /[?!](?=\s|$)|\.(?=\s)/.exec(text)
+  if (found) return found.index + 1
+  // For a long answer, start on a complete clause. Leave short lists intact.
+  const clause = /[,;](?= (?:and|then|but|so|while|before|until|if|which) )/i.exec(text)
+  return clause && clause.index >= 42 ? clause.index + 1 : 0
+}
+function wantsFrame(text, mode) {
+  if (mode === "always") return true
+  if (mode === "manual") return false
+  return /\b(look|view|frame|check|see|watch|picture|photo|camera|colour|color|show|visible|these|this|those|here|they|my pan|browning|burning|brown enough|done yet|ready yet|overcrowded|too thick|too thin|how thick are|can i flip|should i flip|have i cut|what am i|what is in)\b/i.test(
+    text,
+  )
+}
+function sceneChanged() {
+  // A tiny local luminance thumbnail avoids repeatedly sending an unchanged worktop.
+  if (!view || $("video").readyState < 2) return false
+  const c = document.createElement("canvas")
+  c.width = 32
+  c.height = 18
+  const g = c.getContext("2d")
+  g.drawImage($("video"), 0, 0, c.width, c.height)
+  const pixels = g.getImageData(0, 0, c.width, c.height).data
+  let change = 0
+  if (previousFrame) {
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (Math.abs(pixels[i + 1] - previousFrame[i + 1]) > 18) change++
+    }
+    if (change < 16 && Date.now() - lastFrameTime < 90000) return false
+  }
+  previousFrame = pixels
+  lastFrameTime = Date.now()
+  return true
+}
+let previousFrame = null,
+  lastFrameTime = 0
+
+const timings = []
+function recordTiming(m) {
+  timings.push(m)
+  if (timings.length > 30) timings.shift()
+}
+function timingReport() {
+  if (!timings.length) return "No completed requests yet."
+  const rows = ["Session medians · " + timings.length + " completed"]
+  for (const kind of ["Local command", "Text", "Camera", "Watch"]) {
+    const group = timings.filter((t) => t.kind === kind)
+    if (!group.length) continue
+    const parts = [kind + " × " + group.length]
+    for (const [key, title, unit] of [
+      ["stt", "STT", "s"],
+      ["first", "first text", "s"],
+      ["voice", "first audio", "s"],
+      ["total", "full text", "s"],
+      ["model", "model", "ms"],
+      ["rate", "speed", " tok/s"],
+    ]) {
+      const numbers = group
+        .map((t) => parseFloat(t[key]))
+        .filter((x) => Number.isFinite(x) && (key !== "rate" || x > 0))
+        .sort((a, b) => a - b)
+      if (!numbers.length) continue
+      const mid = Math.floor(numbers.length / 2)
+      const median = (numbers[mid] + numbers[Math.floor((numbers.length - 1) / 2)]) / 2
+      parts.push(title + " " + Number(median.toFixed(2)) + unit)
+    }
+    rows.push(parts.join(" · "))
+  }
+  return rows.join("\n")
+}

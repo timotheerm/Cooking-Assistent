@@ -85,7 +85,7 @@ def fetch(name):
     return target
 
 
-def launch_model(port, key):
+def launch_model(port, key, light=False):
     exe = os.environ.get("MISE_LLAMA")
     if not exe:
         folder = HOME / "b13671"
@@ -112,11 +112,12 @@ def launch_model(port, key):
             "--api-key",
             key,
             "-c",
-            "8192",
+            "4096" if light else "8192",
             "-np",
             "1",
             "-ngl",
             "99",
+            *(["-b", "256", "-ub", "128"] if light else []),
             "--no-webui",
         ]
     )

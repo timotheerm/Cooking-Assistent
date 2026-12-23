@@ -8,6 +8,7 @@ import secrets
 import statistics
 import threading
 import time
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -57,6 +58,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def begin_stream(self):
+        # HTTP/1.0 connection close delimits the stream. A terminal event is mandatory.
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    def write_line(self, raw):
+        self.wfile.write(raw + b"\n")
+        self.wfile.flush()
+
     def body(self):
         size = int(self.headers.get("Content-Length", "-1"))
         if not 0 < size <= 4_000_000:
@@ -74,7 +89,19 @@ class Relay(Handler):
             rid = packet["id"]
             self.server.remember(rid)
             op = packet["op"]
-            if op == "ask":
+            if op == "stream":
+                self.begin_stream()
+                with closing(self.server.stream(packet["data"])) as events:
+                    for index, event in enumerate(events):
+                        response = json.dumps(
+                            {"id": rid, "seq": index, "event": event}
+                        ).encode()
+                        self.write_line(box.encrypt(response))
+                return
+            if op == "cancel":
+                self.server.cancel(packet["data"]["job"])
+                result = {"ok": True}
+            elif op == "ask":
                 result = self.server.ask(packet["data"])
             elif op == "ping":
                 result = {"ok": True}
@@ -82,15 +109,27 @@ class Relay(Handler):
                 raise ValueError()
             response = json.dumps({"id": rid, "result": result}).encode()
             self.send(box.encrypt(response), "application/octet-stream")
+        except (BrokenPipeError, ConnectionResetError):
+            return
         except (ValueError, KeyError, TypeError, InvalidToken):
             self.send(b"{}", status=403)
 
 
+def iter_fallback(result):
+    if "error" in result:
+        yield result
+        return
+    yield {"delta": result["text"]}
+    yield {"done": True, "model_ms": result.get("model_ms", 0)}
+
+
 class Desktop(ThreadingHTTPServer):
-    def __init__(self, address, key, ask):
+    def __init__(self, address, key, ask, stream=None, cancel=None):
         super().__init__(address, Relay)
         self.box = Fernet(key)
         self.ask = ask
+        self.stream = stream or (lambda data: iter_fallback(ask(data)))
+        self.cancel = cancel or (lambda job: None)
         self.seen = {}
         self.lock = threading.Lock()
 
@@ -120,6 +159,34 @@ class Link:
         if answer.get("id") != rid:
             raise ValueError("Response mismatch")
         return answer["result"]
+
+    def stream(self, data):
+        rid = secrets.token_hex(16)
+        body = self.box.encrypt(
+            json.dumps({"id": rid, "op": "stream", "data": data}).encode()
+        )
+        conn = http.client.HTTPConnection(self.ip, self.port, timeout=95)
+        try:
+            conn.request("POST", "/rpc", body)
+            with conn.getresponse() as res:
+                if res.status != 200:
+                    raise ConnectionError(
+                        "Update both PCs to the same version and pair again."
+                    )
+                for i in range(256):
+                    raw = res.readline(65536)
+                    if not raw or not raw.endswith(b"\n"):
+                        break
+                    packet = json.loads(self.box.decrypt(raw.strip(), ttl=120))
+                    if packet.get("id") != rid or packet.get("seq") != i:
+                        raise ValueError("Unexpected event")
+                    event = packet["event"]
+                    yield event
+                    if event.get("done") or "error" in event:
+                        return
+                raise ConnectionError("Stream interrupted")
+        finally:
+            conn.close()
 
     def benchmark(self):
         samples = []

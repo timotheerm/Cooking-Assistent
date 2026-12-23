@@ -79,7 +79,7 @@ class TestContext(unittest.TestCase):
         self.assertIn("No image", messages[-1]["content"][0]["text"])
         data["image"] = "data:image/jpeg;base64,abc"
         self.assertEqual(
-            prompt(data)[-1]["content"][1]["image_url"]["url"], data["image"]
+            prompt(data)[-1]["content"][0]["image_url"]["url"], data["image"]
         )
         data["image"] = "http://example.org"
         with self.assertRaises(ValueError):
@@ -88,3 +88,28 @@ class TestContext(unittest.TestCase):
     def test_watch(self):
         messages = prompt({"watch": True, "context": "duck"})
         self.assertIn("SILENT", messages[-1]["content"][0]["text"])
+
+
+class TestSpeech(unittest.TestCase):
+    def test_spoken_units(self):
+        from chef import spoken_units
+
+        self.assertEqual(
+            spoken_units("170°C, 2–3 mm, 1.2 kg, 350 ml, 20 g."),
+            "170 degrees Celsius, 2 to 3 millimetres, 1.2 kilograms, 350 millilitres, 20 grams.",
+        )
+
+    def test_windows_assets_pinned(self):
+        from assets import FILES, MODEL, PIPER, VISION
+
+        for path in [
+            MODEL,
+            VISION,
+            PIPER,
+            PIPER + ".json",
+            "stt/model.bin",
+            "vulkan-b13671.zip",
+        ]:
+            url, digest = FILES[path]
+            self.assertTrue(url.startswith("https://"))
+            self.assertRegex(digest, "^[0-9a-f]{64}$")

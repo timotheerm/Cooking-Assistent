@@ -2,7 +2,28 @@
 const $ = (id) => document.getElementById(id)
 const store = "mise-service-v1"
 const blank = () => ({ index: 0, steps: menu.map(() => 0), timers: [] })
-let state = JSON.parse(localStorage.getItem(store)) || blank()
+function restore() {
+  try {
+    const old = JSON.parse(localStorage.getItem(store))
+    if (
+      !old ||
+      !Number.isInteger(old.index) ||
+      !menu[old.index] ||
+      !Array.isArray(old.steps) ||
+      old.steps.length !== menu.length ||
+      !old.steps.every((n, i) => Number.isInteger(n) && n >= 0 && n <= menu[i][2].length) ||
+      !Array.isArray(old.timers)
+    )
+      return blank()
+    old.timers = old.timers.filter(
+      (t) => t && typeof t.name === "string" && /^t[0-9a-f-]{36}$/i.test(t.id) && Number.isFinite(t.end),
+    )
+    return old
+  } catch {
+    return blank()
+  }
+}
+let state = restore()
 const save = () => localStorage.setItem(store, JSON.stringify(state))
 const dish = () => menu[state.index]
 const instruction = () =>
@@ -11,9 +32,7 @@ let historyLog = [],
   paired = "",
   voiceReady = false,
   sound = true,
-  audio,
-  generation = 0,
-  speaking = false
+  solo = false
 let view = null,
   mic = null,
   watch = false,
@@ -22,7 +41,6 @@ let view = null,
   turn = 0
 let lastWarning = "",
   lastTime = 0,
-  lastSTT = 0,
   watchEpoch = 0
 
 async function api(path, data = {}, timeout = 100000) {
@@ -41,45 +59,18 @@ function line(text, author = "Mise") {
   const p = document.createElement("p"),
     b = document.createElement("b")
   b.textContent = author
-  p.append(b, document.createTextNode(text))
+  const message = document.createElement("span")
+  message.textContent = text
+  if (text && author !== "You") $("announce").textContent = text
+  p.append(b, message)
   const box = $("messages")
   box.append(p)
   if (box.children.length > 24) box.firstChild.remove()
   box.scrollTop = box.scrollHeight
-}
-function stopSpeech() {
-  generation++
-  if (audio) {
-    audio.pause()
-    URL.revokeObjectURL(audio.src)
-    audio = null
-  }
-  speaking = false
-}
-async function say(text, started = 0) {
-  stopSpeech()
-  if (!voiceReady || !sound) return
-  const token = generation
-  speaking = true
-  try {
-    const start = performance.now()
-    const blob = await api("speak", { text }, 30000)
-    if (token !== generation) return
-    const a = (audio = new Audio(URL.createObjectURL(blob)))
-    a.onended = () => {
-      if (token === generation) stopSpeech()
-    }
-    await a.play()
-    if (started && token === generation)
-      $("perf").textContent += " · speech " + elapsed(start) + " · total " + elapsed(started)
-  } catch (e) {
-    if (token === generation) {
-      stopSpeech()
-      line("Audio playback failed. Check Devices and Windows output.", "Audio")
-    }
-  }
+  return message
 }
 function reply(text) {
+  awake()
   line(text)
   say(text)
 }
@@ -87,10 +78,13 @@ function elapsed(start) {
   return ((performance.now() - start) / 1000).toFixed(2) + "s"
 }
 $("stop").onclick = () => {
-  stopSpeech()
-  turn++
-  busy = false
-  setBusy()
+  cancelTurn()
+  discardClip()
+  press = false
+  // Ignore a pending transcription, without disconnecting the microphone.
+  transcriptId++
+  processing = false
+  $("perf").textContent = "Stopped"
 }
 $("sound").onclick = () => {
   sound = !sound
@@ -121,10 +115,13 @@ function render() {
       steps.length +
       "</small></span>"
     button.classList.toggle("chosen", state.index === i)
+    if (state.index === i) button.setAttribute("aria-current", "step")
     button.classList.toggle("finished", complete)
     button.onclick = () => {
+      cancelTurn()
       state.index = i
       render()
+      $("list").children[i].focus({ preventScroll: true })
     }
     $("list").append(button)
   })
@@ -133,9 +130,14 @@ function render() {
     n === dish()[2].length ? "Complete" : "Step " + (n + 1) + " of " + dish()[2].length
   $("dish").textContent = dish()[0]
   $("instruction").textContent = instruction()
+  const item = suggested()
+  $("suggest").hidden = !item
+  if (item) $("suggest").textContent = "Start " + item[0] + " min · " + item[1]
   $("prev").disabled = !n
   $("next").disabled = n === dish()[2].length
   $("next").textContent = $("next").disabled ? "Complete" : "Finish step"
+  if (busy) cancelTurn()
+  previousFrame = null
   watchEpoch++
   save()
 }
@@ -149,17 +151,23 @@ function move(delta) {
   render()
   return dish()[0] + ". " + instruction()
 }
+$("suggest").onclick = () => reply(suggestTimer())
 $("prev").onclick = () => move(-1)
 $("next").onclick = () => move(1)
-$("read").onclick = () => say(instruction())
+$("read").onclick = () => {
+  awake()
+  say(instruction())
+}
 $("reset").onclick = () => {
   if (confirm("Clear all meal progress, conversation and timers?")) {
-    stopSpeech()
-    turn++
-    busy = false
+    cancelTurn()
+    micOff()
     setWatch(false)
     setBusy()
     historyLog = []
+    timings.length = 0
+    measurement = null
+    $("perf").textContent = "Waiting for first question"
     state = blank()
     $("messages").replaceChildren()
     render()
@@ -170,7 +178,7 @@ $("reset").onclick = () => {
 
 let ctx, wake
 function awake() {
-  if (!ctx) ctx = new AudioContext()
+  if (!ctx) ctx = new AudioContext({ latencyHint: "interactive" })
   if (ctx.state === "suspended") ctx.resume()
   if (!wake || wake.released)
     navigator.wakeLock
@@ -182,6 +190,10 @@ document.addEventListener("click", awake)
 document.addEventListener("visibilitychange", () => {
   if (ctx && !document.hidden) awake()
 })
+$("arm").onclick = () => {
+  awake()
+  beep()
+}
 function beep() {
   if (!ctx) return
   for (const delay of [0, 0.28, 0.56]) {
@@ -205,6 +217,7 @@ function clock(t) {
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0")
 }
 function tick() {
+  $("arm").hidden = !state.timers.length || ctx?.state === "running"
   const alerts = []
   const box = $("clocks")
   for (const t of state.timers) {
@@ -217,27 +230,30 @@ function tick() {
       const label = document.createElement("span"),
         btn = document.createElement("button")
       label.textContent = t.name
-      btn.onclick = () => {
-        state.timers = state.timers.filter((x) => x !== t)
-        el.remove()
-        save()
-        tick()
-      }
+      btn.onclick = () => removeTimer(t)
       el.append(label, document.createElement("strong"), btn)
       box.append(el)
     }
     const done = !remaining(t)
     el.classList.toggle("expired", done)
-    el.children[1].textContent = done ? "Done" : clock(t)
-    el.children[2].textContent = done ? "Dismiss" : "Cancel"
+    const display = done ? "Done" : clock(t)
+    if (el.children[1].textContent !== display) el.children[1].textContent = display
+    const action = done ? "Dismiss" : "Cancel"
+    if (el.children[2].textContent !== action) {
+      el.children[2].textContent = action
+      el.children[2].setAttribute("aria-label", action + " " + t.name + " timer")
+    }
     if (done && !t.rang) {
       alerts.push(t.name)
       t.rang = true
       save()
     }
   }
-  if (!state.timers.length) box.textContent = "No active timers"
+  if (!state.timers.length && box.textContent !== "No active timers")
+    box.textContent = "No active timers"
   if (alerts.length) {
+    cancelTurn()
+    pausedUntil = performance.now() + 900
     beep()
     reply("Timer finished. " + alerts.join(", ") + ".")
   }
@@ -278,50 +294,42 @@ setInterval(tick, 500)
 function command(text) {
   let s = text
     .toLowerCase()
+    .replace(/’/g, "'")
     .replace(/[.,?!]+$/g, "")
     .replace(/, /g, " ")
     .replace(/^(hey )?(chef|mise) /, "")
+    .replace(/^(?:please |could you |can you )/, "")
+    .replace(/ please$/, "")
     .trim()
   if (
-    /^(what('s| is) next|what should i do next|read( the)?( current)? step|repeat( that)?|next instruction)$/.test(
+    /^(what('s| is) next|what (should|shall|do) i (do )?next|read( the)?( current)? step|repeat( that)?|next instruction)$/.test(
       s,
     )
   )
     return instruction()
   if (/^(next step|finish step|step (done|complete))$/.test(s)) return move(1)
   if (/^(back|previous step)$/.test(s)) return move(-1)
-  if (/^(timers|how much time is left|check timers)$/.test(s))
-    return state.timers.map((t) => t.name + " " + clock(t)).join(". ") || "No timers running."
+  if (/^(start|set) (the )?(suggested|recommended) timer$/.test(s)) return suggestTimer()
+  if (/^(what (should|can) i do while i wait|while i wait)$/.test(s)) return whileWaiting()
+  const timer = timerCommand(s)
+  if (timer !== null) return timer
   if (/^(stop|stop talking|quiet)$/.test(s)) {
     stopSpeech()
     return "Stopped."
   }
   if (/(split|broken|separat|oily)/.test(s) && /butter sauce|beurre blanc/.test(s))
     return "Take the sauce off the heat. In a clean bowl, whisk a teaspoon of cool water and slowly drizzle in the split sauce while whisking."
-  if (/duck/.test(s) && /temperature|done|safe|ready|pink/.test(s))
-    return "Check the thickest part of each duck breast with a food thermometer. Verify 74 degrees Celsius. Colour and a camera image cannot establish safety."
-  if (!/\btimer\b/.test(s)) return null
-  const numbers =
-    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(
-      " ",
-    )
-  const tens = { thirty: 30, forty: 40, fifty: 50, sixty: 60 }
-  s = s.replace(/\b[a-z]+\b/g, (w) => (numbers.includes(w) ? numbers.indexOf(w) : (tens[w] ?? w)))
-  s = s
-    .replace(/\b(20|30|40|50)[ -]([1-9])\b/g, (_, a, b) => Number(a) + Number(b))
-    .replace(/\b(an?) (minute|second|hour)\b/g, "1 $2")
-  const m = s.match(
-    /^(?:(?:set|start|at) )?(?:a )?(?:timer (?:for )?)?(\d+)[ -](seconds?|minutes?|hours?)(?: timer)?(?: (?:called|for) (.+))?$/,
-  )
-  if (!m) return "I didn't change any timers. Try saying set a timer for five minutes."
-  return startTimer(Number(m[1]) * { s: 1, m: 60, h: 3600 }[m[2][0]], m[3])
+  return physicalCheck(s) ?? offlineGuide(s)
 }
 
-function snapshot() {
+function snapshot(background = false) {
   const v = $("video")
   if (!view || !v.videoWidth || v.readyState < 2)
     throw Error("No camera frame. Check the preview and try again.")
-  const scale = Math.min(1, 704 / Math.max(v.videoWidth, v.videoHeight))
+  const scale = Math.min(
+    1,
+    (background ? 384 : Number($("detail").value)) / Math.max(v.videoWidth, v.videoHeight),
+  )
   const c = document.createElement("canvas")
   c.width = Math.round(v.videoWidth * scale)
   c.height = Math.round(v.videoHeight * scale)
@@ -329,93 +337,135 @@ function snapshot() {
   return c.toDataURL("image/jpeg", 0.78)
 }
 function setBusy() {
-  $("look").disabled = !view || busy
+  $("look").disabled = !view
   $("watch").disabled = !view || !paired
-  $("question").lastElementChild.textContent = busy ? "Wait…" : "Ask"
+  $("question").lastElementChild.textContent = busy && !job?.background ? "Ask again" : "Ask"
 }
-async function ask(text, background = false, started = performance.now()) {
+async function ask(
+  text,
+  background = false,
+  started = performance.now(),
+  forceFrame = false,
+  transcription = "",
+) {
+  if (background && (busy || speaking || recording || processing)) return
   if (!background) {
+    awake()
+    cancelTurn()
     line(text, "You")
-    const answer = command(text)
+    const answer = forceFrame ? null : command(text)
     if (answer !== null) {
-      if (started < performance.now() - 50)
-        $("perf").textContent = "STT " + lastSTT + "s · local command"
+      const m = (measurement = { start: started, stt: transcription, kind: "Local command" })
+      recordTiming(m)
+      showStats(m)
       line(answer)
-      say(answer, started < performance.now() - 50 ? started : 0)
+      say(answer, m)
       return
     }
-    if (busy) {
-      line("Still checking. Use Stop reply to interrupt.")
+    if (!paired) {
+      line(
+        solo
+          ? "The local model isn't ready yet. Check the console for download progress."
+          : "Connect the desktop or start Solo for AI answers. The meal guide and timers work offline.",
+        "Mise",
+      )
       return
     }
-    stopSpeech()
   }
-  if (busy) return
   const id = ++turn,
     epoch = watchEpoch,
-    start = performance.now()
+    token = generation
+  const request = (job = { id: crypto.randomUUID(), controller: new AbortController(), background })
+  const attach = !!view && (background || forceFrame || wantsFrame(text, $("frameMode").value))
+  const stats = (measurement = {
+    start: started,
+    stt: transcription,
+    kind: background ? "Watch" : attach ? "Camera" : "Text",
+  })
   busy = true
   setBusy()
+  let result = "",
+    unsaid = "",
+    bubble = null
   try {
-    const recipes = menu.filter(([name]) =>
-      name
-        .toLowerCase()
-        .split(" ")
-        .some((w) => w.length > 3 && text.toLowerCase().includes(w)),
-    )
-    const context = [
-      dish()[0] + ": " + instruction(),
-      ...menu.flatMap(([n, , steps], i) =>
-        state.steps[i] && i !== state.index ? [n + " " + state.steps[i] + "/" + steps.length] : [],
-      ),
-      ...state.timers.map((t) => t.name + " " + clock(t) + " remaining (min:sec)"),
-      ...recipes.map((d) => d[0] + " " + d[2].join(" ")),
-    ].join(" · ")
-    $("perf").textContent = background ? "Checking camera…" : "Waiting for desktop…"
-    const data = await api("ask", {
+    const context = recipeContext(text)
+    $("perf").textContent = background
+      ? "Checking camera…"
+      : attach
+        ? "Sending snapshot…"
+        : "Asking without a photo…"
+    const payload = {
+      job: request.id,
       question: text,
       context,
       history: background ? [] : historyLog,
-      image: view ? snapshot() : null,
+      image: attach ? snapshot(background) : null,
       watch: background,
-    })
-    if (id !== turn) return
-    if (epoch !== watchEpoch) {
-      $("perf").textContent = "View changed · result discarded"
-      return
+      coach: forceFrame,
     }
-    $("perf").textContent =
-      (started < start - 50 ? "STT " + lastSTT + "s · " : "") +
-      "Model " +
-      data.model_ms +
-      "ms · round trip " +
-      elapsed(start) +
-      (data.tokens_s ? " · " + data.tokens_s + " tok/s" : "")
-    if (background) {
-      if (
-        !watch ||
-        performance.now() - start > 12000 ||
-        /silent/i.test(data.text) ||
-        data.text === lastWarning ||
-        Date.now() - lastTime < 90000
-      )
-        return
-      lastWarning = data.text
-      lastTime = Date.now()
-    } else {
-      historyLog.push({ role: "user", content: text }, { role: "assistant", content: data.text })
-      historyLog = historyLog.slice(-6)
+    for await (const part of responseEvents(payload, request.controller.signal)) {
+      if (id !== turn || epoch !== watchEpoch) return
+      if (part.delta) {
+        result += part.delta
+        if (!stats.first) {
+          stats.first = elapsed(started)
+          showStats(stats)
+        }
+        if (background) continue
+        if (!bubble) bubble = line("", attach ? "Mise · Camera" : "Mise")
+        bubble.textContent = result.trimStart()
+        const log = $("messages")
+        log.scrollTop = log.scrollHeight
+        unsaid += part.delta
+        const n = sentenceEnd(unsaid)
+        if (n) {
+          speakPart(unsaid.slice(0, n), token, stats)
+          unsaid = unsaid.slice(n)
+        }
+      }
+      if (part.done) {
+        stats.total = elapsed(started)
+        stats.rate = part.tokens_s
+        stats.model = part.model_ms
+        recordTiming(stats)
+        showStats(stats)
+        result = result.trim()
+        if (!result) throw Error("Empty answer. Try asking again.")
+        if (background) {
+          if (
+            !watch ||
+            performance.now() - started > 12000 ||
+            /silent/i.test(result) ||
+            result === lastWarning ||
+            Date.now() - lastTime < 90000 ||
+            recording ||
+            processing ||
+            document.hidden
+          )
+            return
+          lastWarning = result
+          lastTime = Date.now()
+          line(result, "Watch")
+          say(result, stats)
+        } else {
+          $("announce").textContent = result
+          if (part.truncated) bubble.textContent += " …"
+          else speakPart(unsaid, token, stats)
+          historyLog.push({ role: "user", content: text }, { role: "assistant", content: result })
+          historyLog = historyLog.slice(-6)
+        }
+      }
     }
-    line(data.text, background ? "Watch" : "Mise")
-    say(data.text, started)
   } catch (e) {
     if (id === turn) {
-      $("perf").textContent = "No answer"
+      $("perf").textContent = "No complete answer"
+      if (bubble) bubble.textContent += " [interrupted]"
       line(e.message, "Connection")
       if (background) setWatch(false)
     }
   } finally {
     if (id === turn) {
+      job = null
       busy = false
       setBusy()
     }
@@ -428,10 +478,17 @@ $("question").onsubmit = (e) => {
   $("ask").value = ""
 }
 $("look").onclick = () =>
-  ask("Check this view against the current step. What should I adjust, if anything?")
+  ask(
+    "Check this view against the current step. What should I adjust, if anything?",
+    false,
+    performance.now(),
+    true,
+  )
 function setWatch(active) {
+  if (job?.background) cancelTurn()
+  previousFrame = null
   watch = active
-  watchEpoch++
+  $("watch").setAttribute("aria-pressed", watch)
   $("watch").classList.toggle("active", watch)
   $("watch").textContent = watch ? "Watching" : "Watch off"
 }
@@ -439,299 +496,24 @@ $("watch").onclick = () => {
   if (
     !watch &&
     !confirm(
-      "Send one frame to your paired PC every 20 seconds for occasional tips? Watch can miss changes. Stay with the food.",
+      "Check for changes every 20 seconds and send snapshots to " +
+        (solo ? "this PC" : "your paired desktop") +
+        " for occasional tips? Watch can miss changes. Stay with the food.",
     )
   )
     return
   setWatch(!watch)
 }
 setInterval(() => {
-  if (watch && !speaking && !busy && !recording && !document.hidden) ask("", true)
+  if (
+    watch &&
+    !speaking &&
+    !busy &&
+    !recording &&
+    !processing &&
+    !document.hidden &&
+    Date.now() - lastTime >= 90000 &&
+    sceneChanged()
+  )
+    ask("", true)
 }, 20000)
-
-function stopTracks(stream) {
-  stream?.getTracks().forEach((t) => t.stop())
-}
-function device(id) {
-  return $(id).value ? { deviceId: { exact: $(id).value } } : {}
-}
-async function refreshDevices() {
-  const devices = await navigator.mediaDevices.enumerateDevices()
-  for (const [id, kind] of [
-    ["cams", "videoinput"],
-    ["mics", "audioinput"],
-  ]) {
-    const target = $(id),
-      chosen = target.value || localStorage.getItem(id)
-    target.replaceChildren(new Option("System default", ""))
-    devices
-      .filter((d) => d.kind === kind && d.deviceId)
-      .forEach((d, i) => target.add(new Option(d.label || kind + " " + (i + 1), d.deviceId)))
-    if (chosen && [...target.options].some((o) => o.value === chosen)) target.value = chosen
-  }
-}
-$("settings").onclick = () => {
-  $("devices").showModal()
-  refreshDevices().catch((e) => ($("devStatus").textContent = e.message))
-}
-$("detect").onclick = async () => {
-  const errors = []
-  for (const type of ["video", "audio"]) {
-    try {
-      stopTracks(await navigator.mediaDevices.getUserMedia({ [type]: true }))
-    } catch (e) {
-      errors.push(type + " unavailable: " + e.message)
-    }
-  }
-  await refreshDevices()
-  $("devStatus").textContent = errors.join(". ") || "Choose a camera and microphone above."
-}
-$("testVoice").onclick = () => {
-  if (sound && voiceReady) {
-    say("Kitchen audio is ready.")
-    $("devStatus").textContent = "Playing a test sentence."
-  } else $("devStatus").textContent = "Turn voice on and wait for the models to load."
-}
-function cameraOff() {
-  setWatch(false)
-  stopTracks(view)
-  view = null
-  $("video").srcObject = null
-  $("video").classList.remove("on")
-  $("standby").hidden = false
-  $("live").textContent = "Camera off"
-  $("live").classList.remove("active")
-  $("camera").textContent = "Start camera"
-  setBusy()
-}
-$("cams").onchange = () => {
-  localStorage.setItem("cams", $("cams").value)
-  cameraOff()
-}
-$("camera").onclick = async () => {
-  if (view) {
-    cameraOff()
-    return
-  }
-  $("camera").disabled = true
-  try {
-    view = await navigator.mediaDevices.getUserMedia({
-      video: { ...device("cams"), width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false,
-    })
-    view.getVideoTracks()[0].onended = cameraOff
-    $("video").srcObject = view
-    await $("video").play()
-    $("video").classList.add("on")
-    $("standby").hidden = true
-    $("live").textContent = "Live · attach to questions"
-    $("live").classList.add("active")
-    $("camera").textContent = "Stop camera"
-    setBusy()
-    await refreshDevices()
-  } catch (e) {
-    cameraOff()
-    line("Camera unavailable. Check Devices and close other camera apps. " + e.message, "Camera")
-  } finally {
-    $("camera").disabled = false
-  }
-}
-
-let recording = false,
-  meterId,
-  source,
-  recorder,
-  processing = false,
-  micEpoch = 0
-function micOff() {
-  micEpoch++
-  handsFree = false
-  clearInterval(meterId)
-  if (recorder?.state === "recording") recorder.stop()
-  source?.disconnect()
-  stopTracks(mic)
-  mic = null
-  recording = false
-  processing = false
-  $("mic").textContent = "Start listening"
-  $("mic").classList.remove("active")
-  $("voice").textContent = voiceReady ? "Ready · English" : "Loading voice models"
-}
-$("mics").onchange = () => {
-  localStorage.setItem("mics", $("mics").value)
-  micOff()
-}
-async function recognise(blob, epoch) {
-  if (epoch !== micEpoch) return
-  const started = performance.now()
-  $("voice").textContent = "Transcribing…"
-  processing = true
-  try {
-    const r = await api("listen", blob, 30000)
-    if (epoch !== micEpoch) return
-    lastSTT = elapsed(started).slice(0, -1)
-    if (r.text) await ask(r.text, false, started)
-  } catch (e) {
-    if (epoch === micEpoch) line(e.message, "Microphone")
-  } finally {
-    if (epoch === micEpoch) {
-      processing = false
-      $("voice").textContent = "Listening…"
-    }
-  }
-}
-$("mic").onclick = async () => {
-  if (handsFree) {
-    micOff()
-    return
-  }
-  awake()
-  try {
-    mic = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        ...device("mics"),
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    })
-    const epoch = ++micEpoch
-    mic.getAudioTracks()[0].onended = micOff
-    source = ctx.createMediaStreamSource(mic)
-    const meter = ctx.createAnalyser()
-    meter.fftSize = 2048
-    source.connect(meter)
-    const buffer = new Float32Array(meter.fftSize)
-    handsFree = true
-    $("mic").textContent = "Stop listening"
-    $("mic").classList.add("active")
-    $("voice").textContent = "Listening…"
-    // Short, independently decodable WebM clips. Keep up to 2 s of pre-roll.
-    let lastLoud = 0,
-      began = 0,
-      speechStart = 0
-    function openClip() {
-      const r = (recorder = new MediaRecorder(mic))
-      const chunks = []
-      r.ondataavailable = (e) => chunks.push(e.data)
-      r.onstop = () => {
-        if (r.keep && epoch === micEpoch) {
-          if (chunks.length) recognise(new Blob(chunks, { type: r.mimeType }), epoch)
-          else processing = false
-        }
-      }
-      r.start()
-      began = performance.now()
-    }
-    meterId = setInterval(() => {
-      if (processing || busy || speaking) {
-        if (!processing) $("voice").textContent = speaking ? "Speaking…" : "Checking…"
-
-        if (recorder?.state === "recording") recorder.stop()
-        recording = false
-        return
-      }
-      if (!recorder || recorder.state !== "recording") {
-        $("voice").textContent = "Listening…"
-        openClip()
-      }
-      meter.getFloatTimeDomainData(buffer)
-      const rms = Math.sqrt(buffer.reduce((s, x) => s + x * x, 0) / buffer.length)
-      const now = performance.now()
-      if (rms > 0.026) {
-        if (!recording) {
-          speechStart = now
-          $("voice").textContent = "Hearing you…"
-        }
-        recording = true
-        lastLoud = now
-      }
-      if (recording && (now - lastLoud > 740 || now - began > 17000)) {
-        recorder.keep = lastLoud - speechStart >= 120
-        recording = false
-        recorder.stop()
-        if (recorder.keep) processing = true
-        else $("voice").textContent = "Listening…"
-      } else if (!recording && now - began > 2000) recorder.stop()
-    }, 50)
-    await refreshDevices()
-  } catch (e) {
-    micOff()
-    line("Microphone unavailable. " + e.message, "Audio")
-  }
-}
-
-function reachable(ok) {
-  $("connect").textContent = paired ? (ok ? "Desktop online" : "Desktop offline") : "Connect desktop"
-  $("connect").classList.toggle("active", !!paired && ok)
-}
-async function ping() {
-  const target = paired
-  if (!target) return
-  try {
-    await api("ping", {}, 8000)
-    if (target === paired) reachable(true)
-  } catch (e) {
-    if (target === paired) reachable(false)
-  }
-}
-setInterval(ping, 30000)
-function pairing(ip) {
-  paired = ip
-  reachable(false)
-  ping()
-  $("paired").textContent = ip ? "Saved desktop · " + ip : "No desktop saved"
-  $("test").disabled = $("forget").disabled = !ip
-  if (!paired) {
-    setWatch(false)
-    historyLog = []
-  }
-  setBusy()
-}
-$("connect").onclick = () => $("network").showModal()
-$("pair").onsubmit = async (e) => {
-  e.preventDefault()
-  $("networkStatus").textContent = "Connecting…"
-  try {
-    const r = await api("pair", { code: $("code").value }, 9000)
-    $("code").value = ""
-    pairing(r.ip)
-    $("networkStatus").textContent = "Paired. Try a question or run the connection test."
-  } catch (e) {
-    $("networkStatus").textContent = e.message
-  }
-}
-$("forget").onclick = async () => {
-  await api("forget")
-  pairing("")
-  $("networkStatus").textContent = "Pairing cleared."
-}
-$("test").onclick = async () => {
-  $("networkStatus").textContent = "Testing…"
-  try {
-    const r = await api("test")
-    $("networkStatus").textContent =
-      "Median " + r.median + " ms · peak " + r.max + " ms · effective upload " + r.mbps + " Mbps"
-  } catch (e) {
-    $("networkStatus").textContent = e.message
-  }
-}
-async function init() {
-  try {
-    const status = await api("status")
-    pairing(status.ip)
-    voiceReady = status.voice === "Ready"
-    $("mic").disabled = !voiceReady
-    $("voice").textContent = voiceReady ? "Ready · English" : status.voice
-    if (status.voice.startsWith("Loading")) setTimeout(init, 2500)
-  } catch (e) {
-    $("voice").textContent = "Restart Kitchen.cmd and reload this page."
-  }
-}
-render()
-tick()
-init()
-refreshDevices().catch(() => {})
-line(
-  "Try “What’s next?” or “Set a timer for five minutes.” With the camera on, each AI question includes a fresh snapshot.",
-)
