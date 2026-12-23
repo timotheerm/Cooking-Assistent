@@ -1,0 +1,4 @@
+-r desktop.txt
+faster-whisper==1.2.1
+piper-tts==1.9.2
+av==16.0.1
