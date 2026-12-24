@@ -163,8 +163,12 @@ async function* responseEvents(data, signal) {
 function sentenceEnd(text) {
   const found = /[?!](?=\s|$)|\.(?=\s)/.exec(text)
   if (found) return found.index + 1
+  // A full stop after a word can arrive a token before the next space.
+  // Wait for lookahead after numbers (1.2), initials and common abbreviations.
+  if (/[a-z]{3,}\.$/i.test(text) && !/\b(?:etc|approx|min|sec|tsp|tbsp|oz|temp)\.$/i.test(text))
+    return text.length
   // For a long answer, start on a complete clause. Leave short lists intact.
-  const clause = /[,;](?= (?:and|then|but|so|while|before|until|if|which) )/i.exec(text)
+  const clause = /[,;](?= (?:and|then|but|so|while|before|until|if|which|using|keeping|stirring|whisking) )/i.exec(text)
   return clause && clause.index >= 42 ? clause.index + 1 : 0
 }
 function wantsFrame(text, mode) {

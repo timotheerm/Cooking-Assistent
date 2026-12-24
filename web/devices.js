@@ -189,6 +189,14 @@ function waveClip(chunks, rate) {
   header.setUint32(40, n, true)
   return new Blob([header, ...chunks], { type: "audio/wav" })
 }
+// A newer deliberate action supersedes a clip still being transcribed.
+// In particular an old "cancel the timer" must not target a replacement timer.
+function supersedeClip() {
+  transcriptId++
+  processing = false
+  discardClip()
+  press = false
+}
 async function recognise(blob, epoch) {
   const id = ++transcriptId
   const started = performance.now()
@@ -282,11 +290,13 @@ $("mic").onclick = async () => {
   }
   awake()
   $("mic").disabled = true
+  const epoch = ++micEpoch
   try {
     if (!ctx.audioWorklet) throw Error("Open this page in Edge or Chrome on the kitchen computer.")
     workletLoading ??= ctx.audioWorklet.addModule("/capture.js")
     await workletLoading
-    mic = await navigator.mediaDevices.getUserMedia({
+    if (epoch !== micEpoch) return
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         ...device("mics"),
         channelCount: 1,
@@ -295,8 +305,12 @@ $("mic").onclick = async () => {
         autoGainControl: true,
       },
     })
-    const epoch = ++micEpoch
-    mic.getAudioTracks()[0].onended = micOff
+    // A device change or reset can happen while permission is pending.
+    if (epoch !== micEpoch) return stopTracks(stream)
+    mic = stream
+    mic.getAudioTracks()[0].onended = () => {
+      if (epoch === micEpoch) micOff()
+    }
     source = ctx.createMediaStreamSource(mic)
     worklet = new AudioWorkletNode(ctx, "kitchen-mic", { numberOfOutputs: 0 })
     worklet.port.onmessage = (e) => {
@@ -313,6 +327,7 @@ $("mic").onclick = async () => {
     await refreshDevices()
     if ($("listenMode").value === "button") $("messages").focus({ preventScroll: true })
   } catch (e) {
+    if (epoch !== micEpoch) return
     workletLoading = null
     micOff()
     line("Microphone unavailable. " + e.message, "Audio")

@@ -1,5 +1,10 @@
 "use strict"
+let connectionRevision = 0
 function reachable(ok) {
+  connectionRevision++
+  modelOnline = !!paired && ok
+  if (!modelOnline && watch) setWatch(false)
+  setBusy()
   $("connect").textContent = solo
     ? ok
       ? "Solo online"
@@ -14,13 +19,22 @@ function reachable(ok) {
   $("connect").classList.toggle("active", !!paired && ok)
 }
 async function ping() {
+  const revision = connectionRevision
   const target = paired
   if (!target) return
   try {
     await api("ping", {}, 8000)
-    if (target === paired) reachable(true)
+    if (revision === connectionRevision) reachable(true)
   } catch (e) {
-    if (target === paired) reachable(false)
+    if (revision !== connectionRevision) return
+    reachable(false)
+    // An older desktop can leave a stream hanging long after its ping fails.
+    // Free hands-free capture immediately, without replaying the question.
+    if (job && !job.background) {
+      cancelTurn()
+      $("perf").textContent = "No complete answer"
+      line("Connection lost. Answer interrupted. Steps and timers still work.", "Connection")
+    }
   }
 }
 // Leave an online relay alone between checks. After an outage, detect recovery sooner.
@@ -35,7 +49,7 @@ async function probe() {
   }
 }
 setInterval(() => {
-  if (!$("connect").classList.contains("active")) probe()
+  if (!modelOnline) probe()
 }, 6000)
 setInterval(probe, 30000)
 window.addEventListener("online", probe)
@@ -122,7 +136,7 @@ $("large").onclick = () => {
   large(active)
 }
 function checks() {
-  const online = $("connect").classList.contains("active")
+  const online = modelOnline
   const entries = [
     [
       "modelCheck",

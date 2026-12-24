@@ -66,6 +66,7 @@ const instruction = () =>
 let lastAnswer = ""
 let historyLog = [],
   paired = "",
+  modelOnline = false,
   voiceReady = false,
   sound = true,
   solo = false
@@ -118,11 +119,7 @@ function elapsed(start) {
 }
 $("stop").onclick = () => {
   cancelTurn()
-  discardClip()
-  press = false
-  // Ignore a pending transcription, without disconnecting the microphone.
-  transcriptId++
-  processing = false
+  supersedeClip()
   $("perf").textContent = "Stopped"
 }
 $("sound").onclick = () => {
@@ -158,6 +155,7 @@ function render() {
     button.classList.toggle("finished", complete)
     button.onclick = () => {
       cancelTurn()
+      supersedeClip()
       state.index = i
       render()
       $("list").children[i].focus({ preventScroll: true })
@@ -181,6 +179,7 @@ function render() {
   save()
 }
 function move(delta) {
+  supersedeClip()
   const i = state.index
   state.steps[i] = Math.max(0, Math.min(dish()[2].length, state.steps[i] + delta))
   if (delta > 0 && state.steps[i] === dish()[2].length) {
@@ -258,6 +257,7 @@ function clock(t) {
   const s = remaining(t)
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0")
 }
+const timerAlerts = document.querySelectorAll(".timer-alert")
 function tick() {
   $("arm").hidden = !state.timers.length || ctx?.state === "running"
   const alerts = []
@@ -299,9 +299,11 @@ function tick() {
   }
   if (!state.timers.length && box.textContent !== "No active timers")
     box.textContent = "No active timers"
-  const overdue = $("overdue")
   const message = expired.length ? "Timer finished · " + expired.join(", ") : ""
-  if (overdue.textContent !== message) overdue.textContent = message
+  // A modal makes the rest of the document inert, including live regions.
+  for (const alert of timerAlerts) {
+    if (alert.textContent !== message) alert.textContent = message
+  }
   if (alerts.length) {
     save()
     cancelTurn()
@@ -313,6 +315,7 @@ function tick() {
 function startTimer(seconds, name) {
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 43200)
     return "Choose a duration between one second and twelve hours."
+  supersedeClip()
   state.timers.push({
     id: "t" + crypto.randomUUID(),
     name: name || dish()[0],
@@ -345,7 +348,9 @@ document
 setInterval(tick, 500)
 function normalise(text) {
   return text
+    .trim()
     .toLowerCase()
+    .replace(/\s+/g, " ")
     .replace(/’/g, "'")
     .replace(/[.,?!]+$/g, "")
     .replace(/, /g, " ")
@@ -413,7 +418,7 @@ function snapshot(background = false) {
 }
 function setBusy() {
   $("look").disabled = !view
-  $("watch").disabled = !view || !paired
+  $("watch").disabled = !view || !modelOnline
   $("question").lastElementChild.textContent = busy && !job?.background ? "Ask again" : "Ask"
 }
 async function ask(
@@ -423,9 +428,10 @@ async function ask(
   forceFrame = false,
   transcription = "",
 ) {
-  if (background && (busy || speaking || recording || processing)) return
+  if (background && (!modelOnline || busy || speaking || recording || processing)) return
   if (!background) {
     awake()
+    supersedeClip()
     cancelTurn()
     line(text, "You")
     const check =
@@ -449,6 +455,14 @@ async function ask(
       if (!replay) lastAnswer = answer
       line(answer)
       if (answer !== "Stopped.") say(answer, m, !replay)
+      return
+    }
+    if (paired && !modelOnline) {
+      const message = (solo ? "Solo" : "Desktop") + " offline. Steps and timers still work."
+      line(message, "Connection")
+      $("perf").textContent = "Offline · request not sent"
+      say(message)
+      probe()
       return
     }
     if (!paired) {

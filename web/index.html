@@ -40,7 +40,7 @@
       <p class="notice" role="alert" hidden id="recovery">
         Could not read the previous session. Check your timers and set any missing ones again.
       </p>
-      <div id="overdue" role="alert" aria-atomic="true"></div>
+      <div class="timer-alert" id="overdue" role="alert" aria-atomic="true"></div>
       <div class="heading">
         <div>
           <p class="eyebrow">Dinner for 3–4</p>
@@ -140,6 +140,7 @@
     </main>
     <div class="sr" id="announce" role="status" aria-atomic="true"></div>
     <dialog id="guide" aria-label="Setup and tests">
+      <div class="timer-alert" role="alert" aria-atomic="true"></div>
       <form method="dialog" class="row">
         <h2>Before you cook</h2>
         <button class="plain right">Close</button>
@@ -197,6 +198,7 @@
       <button id="large" class="outline" aria-pressed="false">Large controls</button>
     </dialog>
     <dialog id="devices" aria-label="Kitchen devices">
+      <div class="timer-alert" role="alert" aria-atomic="true"></div>
       <form method="dialog" class="row">
         <h2>Kitchen devices</h2>
         <button class="plain right">Close</button>
@@ -265,6 +267,7 @@
       </p>
     </dialog>
     <dialog id="network" aria-label="Desktop connection">
+      <div class="timer-alert" role="alert" aria-atomic="true"></div>
       <form method="dialog" class="row">
         <h2>Desktop connection</h2>
         <button class="plain right">Close</button>
@@ -294,6 +297,7 @@
       </p>
     </dialog>
     <dialog id="custom" aria-label="New timer">
+      <div class="timer-alert" role="alert" aria-atomic="true"></div>
       <form method="dialog" class="row">
         <h2>New timer</h2>
         <button class="plain right">Close</button>

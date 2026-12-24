@@ -17,6 +17,18 @@ An English-speaking kitchen assistant for Windows 11 x64. Ask questions while co
 | On a laptop with limited GPU memory | Solo-Lite.cmd | Same 4B model, smaller context and batch. Downloads the model on the laptop |
 | With the desktop offline | Kitchen.cmd | Menu, local commands and timers. Voice requires the speech download |
 
+## Check an existing Windows installation
+
+After the first download, stop Mise with Ctrl+C. In the extracted folder, open PowerShell and run **one** command for this PC. Solo-Lite uses the Solo check.
+
+```powershell
+& "$env:USERPROFILE\.mise-kitchen\kitchen-v1\Scripts\python.exe" .\check_setup.py solo
+& "$env:USERPROFILE\.mise-kitchen\kitchen-v1\Scripts\python.exe" .\check_setup.py kitchen
+& "$env:USERPROFILE\.mise-kitchen\desktop-v1\Scripts\python.exe" .\check_setup.py desktop
+```
+
+If PowerShell cannot find Python, run the matching launcher first and let it finish installing. The check loads the required packages, tries the local port, checks model file hashes and looks for the runner when needed. It skips pairing and downloads. It cannot verify firewall access, GPU support or audio output. If the Windows runner is missing despite a completed installation, Solo and Desktop now retry extraction from the cached archive. After a successful check, reopen the launcher and run **Setup & tests**.
+
 ## Pair the kitchen laptop
 
 1. Use the same release on both PCs and a trusted private network. Run **Desktop.cmd** on the desktop. If prompted, allow Python on the private network. Look for **MISE READY**. Keep the console open.
@@ -34,7 +46,7 @@ Upgrading from 0.1 or 0.2? Close old consoles and tabs, extract the new folder o
 | “Ingredients for beurre blanc.” | Local recipe amounts without calling the model. |
 | “Switch to gratin.” Then “What's next?” | Switch dishes and read the current step. “Finish step” advances it. |
 | “Start the suggested timer.” | Starts a check-in on supported steps. “What can I do while I wait?” gives the accompanying task. |
-| “Check the carrots timer.” or “Cancel the carrots timer.” | One matching timer is required. The panel handles duplicates. |
+| “How long is left on the carrots timer?” or “Cancel the timer for carrots.” | One matching timer is required. The panel handles duplicates. |
 | “Add two minutes to the carrots timer.” | Extends an active deadline. For an expired timer, the extra time starts now. Or tap **+1 min**. |
 | “Say that again.” | Repeats the last completed answer without repeating the action. For an updated countdown, ask to check the timer. |
 | “Stop watching.” / “Stop camera.” / “Stop listening.” | Turns off the corresponding feature locally. Restart it with the dashboard button. |
@@ -45,7 +57,7 @@ Upgrading from 0.1 or 0.2? Close old consoles and tabs, extract the new folder o
 
 With listening active, turn on the extractor fan and choose **Devices → Measure room noise**. Stay quiet for two seconds. The browser uses only microphone levels for this check. Repeat when the noise changes or you restart the microphone. If the start or end of your question is clipped, try **Devices → Wait after speech** and a longer pause. Lower microphone sensitivity if cutlery triggers listening. Enable voice interruption only with headphones. With listening active, click the page background and hold **Space** to talk. Release to send. Choose **Only while holding Space** when other people are in the kitchen. There is no wake word. To mute, click **Stop listening** or say “Mute the microphone”. Verify the button returns to **Start listening**. In noise, “stop” can be misheard as “start”, so either exact listening command switches an active mic off. Only the button can restart listening.
 
-**Setup & tests → Large controls** enlarges the controls. **Reset** clears meal progress, conversation and timers after confirmation. A banner shows all finished timers until dismissed or extended. If browser storage is blocked, the dashboard warns you and keeps running in memory. Keep the laptop awake and the dashboard visible. After a reload, click **Enable timer sounds** if prompted. Voice off leaves the alarm chime enabled. Sleep, browser throttling and disconnected audio can delay or silence alerts. Use a separate timer for critical deadlines.
+**Setup & tests → Large controls** enlarges the controls. **Reset** clears meal progress, conversation and timers after confirmation. A banner shows finished timers even inside open dialogs. Press Esc to close the dialog, then dismiss or extend the timer. Keyboard dismissal returns focus to **+ Custom**. If browser storage is blocked, the dashboard warns you and keeps running in memory. Keep the laptop awake and the dashboard visible. After a reload, click **Enable timer sounds** if prompted. Voice off leaves the alarm chime enabled. Sleep, browser throttling and disconnected audio can delay or silence alerts. Use a separate timer for critical deadlines.
 
 ## Camera and response time
 
@@ -68,6 +80,6 @@ With listening active, turn on the extractor fan and choose **Devices → Measur
 
 - **Download interrupted** — relaunch to retry. Checksum failure stops installation. A partial model download can resume.
 - **Model stops** — check free GPU memory, graphics driver and the [Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Close GPU-heavy apps. Try Solo-Lite if memory is tight.
-- **Desktop disconnects** — the dashboard probes for recovery every six seconds while offline. Ask the question again once the connection returns. It will not resend a photo automatically.
+- **Desktop disconnects** — the dashboard probes for recovery every six seconds while offline. Once marked offline, the dashboard skips AI requests and turns off Watch. Steps, timer commands and local speech still work while Kitchen is running. A new question or timer edit supersedes any pending transcription. Ask again once online and turn Watch back on manually if wanted. No requests are replayed.
 - **Pairing fails** — verify the active LAN address, matching release, system clocks, private firewall access and Wi-Fi client isolation. Try the laptop on Ethernet to isolate Wi-Fi issues.
 - **No sound or video** — use the local dashboard in Edge or Chrome, check browser permissions and Windows output, then reopen Devices. Reselect devices after reconnecting them. If speech fails, use typed commands and manual timers.

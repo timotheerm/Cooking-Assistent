@@ -189,7 +189,7 @@ class Kitchen(Handler):
                     "offline": True,
                 }
             )
-        except ConnectionError:
+        except OSError:
             emit(
                 {
                     "error": "Desktop connection interrupted. Check the desktop window and Wi-Fi. Timers still work.",

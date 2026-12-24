@@ -174,9 +174,10 @@ function timerCommand(s) {
     /^(timers|how much time is left|check timers|time left|list timers|how long is left)$/.test(normal)
   )
     return state.timers.map(remainingWords).join(". ") || "No timers running."
-  const action = normal.match(
-    /^(cancel|remove|dismiss|stop|check|how much time is left on) (?:the |my )?(?:(.+) )?timer$/,
-  )
+  const query = normal
+    .replace(/^(?:how (?:much time|long)(?: is)? left|time left) on /, "check ")
+    .replace(/^(check|cancel|dismiss|stop|remove) (?:the |my )?timer for (?:the )?(.+)$/, "$1 $2 timer")
+  const action = query.match(/^(cancel|remove|dismiss|stop|check) (?:the |my )?(?:(.+) )?timer$/)
   const extend = normal.match(/^add (.+) to (?:the |my )?(?:(.+) )?timer$/)
   if (action || extend) {
     const target = (action || extend)[2]?.toLowerCase()
@@ -188,12 +189,12 @@ function timerCommand(s) {
     if (matches.length > 1) return "Several timers match. Use the timer panel to choose one."
     const t = matches[0]
     if (extend) return extendTimer(t, durationSeconds(extend[1]))
-    if (action[1] === "check" || action[1].startsWith("how")) return remainingWords(t)
+    if (action[1] === "check") return remainingWords(t)
     if (action[1] === "dismiss" && remaining(t)) return "That timer is still running."
     removeTimer(t)
     return t.name + " timer cleared."
   }
-  if (!/\btimer\b/.test(s)) return null
+  if (!/\btimers?\b/.test(s)) return null
   if (
     !/^(?:set |start |at a timer |(?:a )?timer )/.test(normal) ||
     /\b(?:don.t|not|never|cancel|stop)\b/.test(normal)
@@ -248,6 +249,7 @@ function durationSeconds(work) {
 function extendTimer(t, seconds) {
   if (!Number.isInteger(seconds) || seconds < 1 || remaining(t) + seconds > 43200)
     return "No timer changed. Add a positive duration and keep the total under twelve hours."
+  supersedeClip()
   const now = Date.now()
   t.end = Math.max(now, t.end) + seconds * 1000
   t.rang = false
@@ -257,10 +259,18 @@ function extendTimer(t, seconds) {
 }
 
 function removeTimer(t) {
+  supersedeClip()
+  const row = $(t.id)
+  const focused = row?.contains(document.activeElement)
   state.timers = state.timers.filter((x) => x !== t)
-  $(t.id)?.remove()
+  row?.remove()
   save()
   tick()
+  if (focused) {
+    // Repeated Enter must not change another timer.
+    $("add").focus()
+    $("announce").textContent = t.name + " timer cleared."
+  }
 }
 
 // A suggested timer is an explicit check-in, never a claim that food is done.

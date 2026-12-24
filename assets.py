@@ -90,7 +90,7 @@ def launch_model(port, key, light=False):
     if not exe:
         folder = HOME / "b13671"
         exe = folder / "llama-server.exe"
-        if not (folder / "ready").exists():
+        if not (folder / "ready").exists() or not exe.is_file():
             with zipfile.ZipFile(fetch("vulkan-b13671.zip")) as archive:
                 archive.extractall(folder)
             if not exe.exists():

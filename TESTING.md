@@ -1,5 +1,32 @@
 # Testing Mise
 
+## 24 December 2026 rehearsal checkpoint for 08:47 Copenhagen
+
+Base commit `31dc07b`. This patch keeps the 0.3 wire protocol and uses the existing local model cache. Start the review by checking the GitHub head and any new branches or pull requests. Avoid a second writer on the same checkout.
+
+**Rehearsal priority.** On Windows, run the role-specific [installation check](README.md#check-an-existing-windows-installation) with the app stopped. Then run Solo and use **Setup & tests**. With the two-PC setup, leave Kitchen running, stop Desktop during an answer, and check that a short named timer expires with the Devices dialog open. Restart Desktop and confirm no question or image is replayed. Watch stays off. Use a separate timer for critical deadlines.
+
+### What passed in the development workspace
+
+- The original build attempted a second model request after an interrupted stream. The regression now checks that only the first question reaches the unavailable relay. It also checks a failed ping during generation, recovery, alarm priority, a late microphone permission response and a delayed cancellation arriving after a newer timer edit.
+- The four Chromium scripts cover pairing, cancellation, local commands, reload, storage failures, simultaneous alarms, five simulated hours of timer ticks, speech playback and keyboard dismissal. The new outage script uses a failure fixture and the real browser and Kitchen HTTP handler. The existing transport tests cover encrypted loopback.
+- For real speech, `tests/check_spoken_timers.py` feeds the local Piper voice to Whisper through Kitchen while all desktop pings fail. Start, check, extend and cancel succeeded with clean input and again with seeded noise and hum. All eight command effects and playback starts passed. Median clip submission to scheduled reply was 2.225 s, range 1.15–3.24 s. The second pass can reuse decoded replies. This small set does not establish accuracy with a human voice.
+- axe-core 4.14.1 reported zero violations for the WCAG 2.0 and 2.1 A/AA tags on the dashboard and four dialogs with an expired and an active timer. The dashboard fit 17 widths from 320 to 1,920 px in both control sizes. These automated checks do not assess screen-reader speech or usability in a kitchen.
+- Python tests simulate a missing Windows executable despite a ready marker, an incomplete extraction, a busy port and a corrupt cached voice. The real cache and imports were checked on Linux with a local llama-server override. The Windows launchers, Vulkan, Wi-Fi, Bluetooth, physical input and speaker output remain unverified.
+
+### First audio from generated answers
+
+Run `python tests/check_chat_latency.py` on each checkout, copying the script to the base checkout for comparison. Each run starts a fresh Solo process with Qwen3-VL 4B Q4_K_M, llama.cpp b13671, Piper and Chromium. Model loading is excluded. The first typed question has a cold prompt. The next two clear chat history but reuse the recipe prefix. Times end when the browser schedules playback. Read the actual answers too, as generated quantities and suggestions can differ from the guide.
+
+| First audio, seconds | Base A | Patch A | Base B | Patch B |
+| --- | ---: | ---: | ---: | ---: |
+| Thyme, cold prompt | 16.43 | 25.60 | 13.77 | 26.26 |
+| Creamier gratin, warm | 7.76 | 6.33 | 5.07 | 4.46 |
+| Garlic preparation, warm | 11.25 | 5.64 | 25.11 | 4.73 |
+| Median of three | 11.25 | 6.33 | 13.77 | 4.73 |
+
+Warm median across four requests fell from 9.51 to 5.19 s. Both cold requests were slower. The text-only prompt now asks for a short first answer and skips photo instructions. The browser can start synthesis at a word-ending period without waiting for the next token. The first prompt shrank from 269 to 228 tokens, but cold generation ran at 1.1–1.4 tokens/s on the patched trials versus 3.5–6.1 on the baseline. This shared CPU comparison cannot isolate the cause. The first base trial used an equivalent development harness. Repeat on the same Windows GPU at a stable load before drawing conclusions about cold starts. Camera prompts retain the previous instructions.
+
 ## Measure the real kitchen
 
 Use the same build and browser throughout. Plug both computers in, keep the dashboard visible and start with Watch off. Run **Setup & tests → Run checks**. This stops listening and Watch. Re-enable them manually afterwards. Close the dialog to stop a long model check.
@@ -65,12 +92,15 @@ python -m playwright install chromium
 python tests/browser_smoke.py
 python tests/browser_flow.py
 python tests/browser_audio.py
+python tests/browser_recovery.py
 ```
 
 The above commands use local fixtures and require no model downloads. These optional tests load real models and can download several GB. Run one at a time with the regular assistant stopped. Review the printed results as well as the exit code.
 
 ```sh
 python tests/check_latency.py
+python tests/check_chat_latency.py
+python tests/check_spoken_timers.py
 python tests/check_speech.py
 python tests/check_vision.py
 python tests/check_vision.py --light
