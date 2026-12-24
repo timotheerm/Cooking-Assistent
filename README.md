@@ -1,4 +1,4 @@
-# Mise · Cooking Assistant 0.2
+# Mise · Cooking Assistant 0.3
 
 An English-speaking kitchen assistant for Windows 11 x64. Ask questions while cooking, show the camera a pan, follow the Christmas Eve menu for 3–4 or run named timers. The first launch downloads software and models. After setup, answers, speech and vision run locally without a paid API or account.
 
@@ -24,7 +24,7 @@ An English-speaking kitchen assistant for Windows 11 x64. Ask questions while co
 3. Press **Test connection** from the kitchen. **Setup & tests → Run checks** adds voice and vision tests. Solo measures loopback. The paired test measures the actual route between the PCs, including the relay.
 4. Connect the Osmo by USB data cable, choose **Webcam** on the camera and close other camera apps. Set AirPods as the Windows output. In **Devices**, use **Find cameras and microphones**, choose the Osmo and laptop mic, then **Test voice**. Start the camera and listening separately.
 
-Upgrading from 0.1? Close old consoles and tabs, extract the new folder on each PC and reopen the dashboard. The existing model cache, saved pairing and meal progress can be reused. Pair again if the desktop address changes. Progress belongs to the browser on each computer.
+Upgrading from 0.1 or 0.2? Close old consoles and tabs, extract the new folder on each PC and reopen the dashboard. The existing model cache, saved pairing and meal progress can be reused. Pair again if the desktop address changes. Progress belongs to the browser on each computer.
 
 ## Try it before dinner
 
@@ -35,14 +35,17 @@ Upgrading from 0.1? Close old consoles and tabs, extract the new folder on each 
 | “Switch to gratin.” Then “What's next?” | Switch dishes and read the current step. “Finish step” advances it. |
 | “Start the suggested timer.” | Starts a check-in on supported steps. “What can I do while I wait?” gives the accompanying task. |
 | “Check the carrots timer.” or “Cancel the carrots timer.” | One matching timer is required. The panel handles duplicates. |
+| “Add two minutes to the carrots timer.” | Extends an active deadline. For an expired timer, the extra time starts now. Or tap **+1 min**. |
+| “Say that again.” | Repeats the last completed answer without repeating the action. For an updated countdown, ask to check the timer. |
+| “Stop watching.” / “Stop camera.” / “Stop listening.” | Turns off the corresponding feature locally. Restart it with the dashboard button. |
 | “What would fresh thyme add to the gratin?” | A streamed answer. Compare the first text and first audio times. |
 | “What colour is this object?” | With the camera on in Auto, one fresh frame goes to the model. Change the object and repeat. |
-| **Check this** | Send a photo with the current step for advice. Verify observations yourself. |
+| “Check this.” | With Auto and the camera on, send a photo with the current step for advice. Manual mode requires the **Check this** button. Verify observations yourself. |
 | **Stop reply** or **Esc** outside a dialog | Stops playback and requests cancellation. A new question can also interrupt the old one. |
 
-Try these with the extractor fan on. If the start or end of your question is clipped, try **Devices → Wait after speech** and a longer pause. Lower microphone sensitivity if cutlery triggers listening. Enable voice interruption only with headphones. With listening active, click the page background and hold **Space** to talk. Release to send. Choose **Only while holding Space** when other people are in the kitchen. There is no wake word.
+With listening active, turn on the extractor fan and choose **Devices → Measure room noise**. Stay quiet for two seconds. The browser uses only microphone levels for this check. Repeat when the noise changes or you restart the microphone. If the start or end of your question is clipped, try **Devices → Wait after speech** and a longer pause. Lower microphone sensitivity if cutlery triggers listening. Enable voice interruption only with headphones. With listening active, click the page background and hold **Space** to talk. Release to send. Choose **Only while holding Space** when other people are in the kitchen. There is no wake word. To mute, click **Stop listening** or say “Mute the microphone”. Verify the button returns to **Start listening**. In noise, “stop” can be misheard as “start”, so either exact listening command switches an active mic off. Only the button can restart listening.
 
-**Setup & tests → Large controls** enlarges the controls. **Reset** clears meal progress, conversation and timers after confirmation. Keep the laptop awake and the dashboard visible. After a reload, click **Enable timer sounds** if prompted. Voice off leaves the alarm chime enabled. Sleep, browser throttling and disconnected audio can delay or silence alerts. Use a separate timer for critical deadlines.
+**Setup & tests → Large controls** enlarges the controls. **Reset** clears meal progress, conversation and timers after confirmation. A banner shows all finished timers until dismissed or extended. If browser storage is blocked, the dashboard warns you and keeps running in memory. Keep the laptop awake and the dashboard visible. After a reload, click **Enable timer sounds** if prompted. Voice off leaves the alarm chime enabled. Sleep, browser throttling and disconnected audio can delay or silence alerts. Use a separate timer for critical deadlines.
 
 ## Camera and response time
 
@@ -58,12 +61,13 @@ Try these with the extractor fan on. If the start or end of your question is cli
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) base.en runs on the kitchen CPU in INT8. [Piper](https://github.com/OHF-Voice/piper1-gpl) uses the [Lessac low voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/low). Audio stays on the PC with the microphone.
 - The [menu](web/menu.js) contains 25 steps. [Local commands](web/kitchen.js) handle timers and common questions. Model requests can include a transcript or typed question, recipe context, timers, up to three prior exchanges and one JPEG. Direct visual questions omit recipe and history from the model prompt to reduce false assumptions.
 - The dashboard binds to 127.0.0.1 on port 8790. Only Desktop mode opens the relay on TCP 8791. It accepts private IPv4 clients and loopback. Fernet protects requests and streamed replies. Synchronize clocks and keep pairing keys private. Never forward the port.
-- The app stores device choices, settings, steps and timer deadlines in browser storage. Conversation and timings are in memory. It does not write camera frames, audio or chat transcripts to disk. Cached files and pairing credentials live under `%USERPROFILE%\.mise-kitchen`. **Forget** clears the kitchen pairing. To revoke old keys, stop the desktop, remove only `relay.key` from its cache, restart and pair again.
+- The app stores device choices, settings, steps and timer deadlines in browser storage. Conversation and timings are in memory. An 8 MiB tab cache reuses synthesized local commands and recipe sentences. Reload or Reset clears it. It does not write camera frames, audio or chat transcripts to disk. Cached files and pairing credentials live under `%USERPROFILE%\.mise-kitchen`. **Forget** clears the kitchen pairing. To revoke old keys, stop the desktop, remove only `relay.key` from its cache, restart and pair again.
 - Launchers install local environments with [uv](https://github.com/astral-sh/uv). Downloads of uv, the Windows model runner and model files are checked against SHA-256 digests during initial setup. Third-party software and weights retain their own licenses.
 
 ## If something fails
 
 - **Download interrupted** — relaunch to retry. Checksum failure stops installation. A partial model download can resume.
 - **Model stops** — check free GPU memory, graphics driver and the [Visual C++ x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). Close GPU-heavy apps. Try Solo-Lite if memory is tight.
+- **Desktop disconnects** — the dashboard probes for recovery every six seconds while offline. Ask the question again once the connection returns. It will not resend a photo automatically.
 - **Pairing fails** — verify the active LAN address, matching release, system clocks, private firewall access and Wi-Fi client isolation. Try the laptop on Ethernet to isolate Wi-Fi issues.
 - **No sound or video** — use the local dashboard in Edge or Chrome, check browser permissions and Windows output, then reopen Devices. Reselect devices after reconnecting them. If speech fails, use typed commands and manual timers.

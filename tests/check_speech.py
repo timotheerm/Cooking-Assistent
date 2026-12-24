@@ -22,6 +22,13 @@ SAMPLES = [
     ("How do I fix a split butter sauce?", r"split butter sauce"),
     ("What should I do next?", r"what (shall|should) i do next"),
     ("Set a timer for ten minutes for carrots", r"timer.*(10|ten) minutes.*carrots"),
+    ("Check this", r"check this"),
+    ("Say that again", r"say that again"),
+    (
+        "Add two minutes to the carrots timer",
+        r"add (two|2) minutes to the carrots timer",
+    ),
+    ("Stop listening", r"stop listening"),
 ]
 
 

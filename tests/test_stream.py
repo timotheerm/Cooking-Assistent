@@ -73,6 +73,56 @@ class Stream(unittest.TestCase):
             "job": "testjob",
         }
 
+    def test_heartbeat_keeps_slow_model_alive_without_reaching_chat(self):
+        from unittest.mock import patch
+
+        self.client.call("ping")
+        self.assertTrue(self.client.heartbeat)
+        self.model.finish.set()
+        release = threading.Timer(0.65, self.model.wait.set)
+        release.start()
+        self.addCleanup(release.cancel)
+        with patch("link.HEARTBEAT_SECONDS", 0.05), patch("link.STALL_SECONDS", 0.30):
+            events = list(self.client.stream(self.payload))
+        self.assertEqual(len(events), 4)
+        self.assertEqual(events[0], {"delta": "Lower"})
+        self.assertTrue(events[-1]["done"])
+
+    def test_stalled_relay_releases_client(self):
+        from unittest.mock import patch
+
+        self.client.call("ping")
+        with (
+            patch("link.HEARTBEAT_SECONDS", 2),
+            patch("link.STALL_SECONDS", 0.25),
+            self.assertRaises(TimeoutError),
+        ):
+            list(self.client.stream(self.payload))
+        self.model.finish.set()
+        self.model.wait.set()
+        self.assertTrue(
+            list(self.client.stream(dict(self.payload, job="recovered")))[-1]["done"]
+        )
+
+    def test_relay_cancels_orphan_on_heartbeat_disconnect(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import link
+
+        cancel = threading.Event()
+
+        def produce(data):
+            cancel.wait(2)
+            yield {"done": True}
+
+        server = SimpleNamespace(stream=produce, cancel=lambda job: cancel.set())
+        with patch("link.HEARTBEAT_SECONDS", 0.01):
+            stream = link.with_heartbeats(server, self.payload)
+            self.assertEqual(next(stream), {"heartbeat": True})
+            stream.close()
+        self.assertTrue(cancel.wait(0.5))
+
     def test_partial_text_precedes_final(self):
         self.model.wait.set()
         events = self.client.stream(self.payload)

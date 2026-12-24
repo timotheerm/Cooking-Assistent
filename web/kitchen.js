@@ -177,15 +177,17 @@ function timerCommand(s) {
   const action = normal.match(
     /^(cancel|remove|dismiss|stop|check|how much time is left on) (?:the |my )?(?:(.+) )?timer$/,
   )
-  if (action) {
-    const target = action[2]?.toLowerCase()
+  const extend = normal.match(/^add (.+) to (?:the |my )?(?:(.+) )?timer$/)
+  if (action || extend) {
+    const target = (action || extend)[2]?.toLowerCase()
     const exact = state.timers.filter((t) => !target || t.name.toLowerCase() === target)
     const matches = exact.length
       ? exact
-      : state.timers.filter((t) => target && t.name.toLowerCase().includes(target))
+      : state.timers.filter((t) => target && t.name.toLowerCase().split(" ").includes(target))
     if (matches.length === 0) return "No matching timer."
     if (matches.length > 1) return "Several timers match. Use the timer panel to choose one."
     const t = matches[0]
+    if (extend) return extendTimer(t, durationSeconds(extend[1]))
     if (action[1] === "check" || action[1].startsWith("how")) return remainingWords(t)
     if (action[1] === "dismiss" && remaining(t)) return "That timer is still running."
     removeTimer(t)
@@ -213,6 +215,12 @@ function timerCommand(s) {
   }
   if (/\b(seconds?|minutes?|hours?|timer)\b/.test(label))
     return "I heard more than one duration. Set one timer at a time."
+  const seconds = durationSeconds(work)
+  if (seconds === null) return "I didn't change any timers. Try saying set a timer for five minutes."
+  return startTimer(seconds, label)
+}
+
+function durationSeconds(work) {
   const words =
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(
       " ",
@@ -232,10 +240,22 @@ function timerCommand(s) {
   const parts = work.match(
     /^(?:(\d+) hours?)?(?:\s*(?:and )?(\d+) minutes?)?(?:\s*(?:and )?(\d+) seconds?)?$/,
   )
-  if (!parts || !work) return "I didn't change any timers. Try saying set a timer for five minutes."
+  if (!parts || !work) return null
   const [, h = 0, m = 0, sec = 0] = parts
-  return startTimer(Number(h) * 3600 + Number(m) * 60 + Number(sec), label)
+  return Number(h) * 3600 + Number(m) * 60 + Number(sec)
 }
+
+function extendTimer(t, seconds) {
+  if (!Number.isInteger(seconds) || seconds < 1 || remaining(t) + seconds > 43200)
+    return "No timer changed. Add a positive duration and keep the total under twelve hours."
+  const now = Date.now()
+  t.end = Math.max(now, t.end) + seconds * 1000
+  t.rang = false
+  save()
+  tick()
+  return remainingWords(t) + "."
+}
+
 function removeTimer(t) {
   state.timers = state.timers.filter((x) => x !== t)
   $(t.id)?.remove()

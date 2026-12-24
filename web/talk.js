@@ -3,8 +3,15 @@
 let generation = 0,
   speaking = false,
   output = null,
-  playTail = Promise.resolve(),
-  pendingSpeech = 0
+  speechQueue = [],
+  speechRequest = null
+const guideAudio = new Map()
+const maxGuideBytes = 8 * 1024 * 1024
+let guideBytes = 0
+function clearGuideAudio() {
+  guideAudio.clear()
+  guideBytes = 0
+}
 let job = null,
   measurement = null
 function stopSpeech() {
@@ -13,9 +20,10 @@ function stopSpeech() {
     output.stop()
     output = null
   }
-  pendingSpeech = 0
+  speechRequest?.abort()
+  speechRequest = null
+  speechQueue = []
   speaking = false
-  playTail = Promise.resolve()
 }
 function cancelTurn() {
   turn++
@@ -40,19 +48,46 @@ function showStats(m) {
   if (m.rate) fields.push(m.rate + " tok/s")
   $("perf").textContent = fields.join(" · ")
 }
-function speakPart(text, token, stats) {
-  if (!text.trim() || token !== generation || !voiceReady || !sound) return
+// Keep decoded guide speech in this tab only. Never cache model replies or recordings.
+async function prepareSpeech(item, token) {
+  const { text, reusable } = item
+  if (reusable && guideAudio.has(text)) return guideAudio.get(text)
+  const controller = new AbortController()
+  speechRequest = controller
+  try {
+    const blob = await api("speak", { text }, 30000, controller.signal)
+    const buffer = await ctx.decodeAudioData(await blob.arrayBuffer())
+    const size = buffer.length * buffer.numberOfChannels * 4
+    if (reusable && token === generation && size <= maxGuideBytes) {
+      while (guideBytes + size > maxGuideBytes) {
+        const key = guideAudio.keys().next().value
+        const old = guideAudio.get(key)
+        guideBytes -= old.length * old.numberOfChannels * 4
+        guideAudio.delete(key)
+      }
+      guideBytes += size
+      guideAudio.set(text, buffer)
+    }
+    return buffer
+  } catch {
+    return null
+  } finally {
+    if (speechRequest === controller) speechRequest = null
+  }
+}
+function preload(token) {
+  const next = speechQueue[0]
+  if (next && !next.buffer) next.buffer = prepareSpeech(next, token)
+}
+async function playQueue(token) {
   speaking = true
-  pendingSpeech++
-  const play = api("speak", { text: text.trim() }, 30000)
-    .then((b) => b.arrayBuffer())
-    .then((b) => ctx.decodeAudioData(b))
-    .catch(() => null)
-  playTail = playTail
-    .then(async () => {
-      const buffer = await play
+  try {
+    while (speechQueue.length && token === generation) {
+      preload(token)
+      const item = speechQueue.shift()
+      const buffer = await item.buffer
       if (token !== generation) return
-      if (!buffer) throw Error("Voice failed")
+      if (!buffer) throw Error("Voice unavailable")
       if (ctx.state === "suspended") await ctx.resume()
       if (token !== generation) return
       const node = (output = ctx.createBufferSource())
@@ -61,28 +96,37 @@ function speakPart(text, token, stats) {
       await new Promise((resolve) => {
         node.onended = resolve
         node.start()
+        const stats = item.stats
         if (stats && !stats.voice) {
           stats.voice = elapsed(stats.start)
           showStats(stats)
         }
+        // Keep only one sentence ahead so Stop never leaves a backlog of syntheses.
+        preload(token)
       })
       node.disconnect()
-      if (token === generation) {
-        output = null
-        speaking = --pendingSpeech > 0
-      }
-    })
-    .catch(() => {
-      if (token === generation) {
-        stopSpeech()
-        line("Playback failed. Try Test voice in Devices.", "Audio")
-      }
-    })
+      if (token === generation) output = null
+    }
+    if (token === generation) speaking = false
+  } catch {
+    if (token === generation) {
+      stopSpeech()
+      line("Playback failed. Try Test voice in Devices.", "Audio")
+    }
+  }
 }
-function say(text, stats = null) {
+function speakPart(text, token, stats, reusable = false) {
+  if (!text.trim() || token !== generation || !voiceReady || !sound) return
+  speechQueue.push({ text: text.trim(), stats, reusable })
+  if (!speaking) playQueue(token)
+  else if (output) preload(token)
+}
+function say(text, stats = null, reusable = false) {
   stopSpeech()
   if (!ctx || !sound) return
-  speakPart(text, generation, stats)
+  const local = reusable || text === instruction()
+  // Start the first instruction before rendering a whole multi-sentence recipe.
+  for (const sentence of text.split(/(?<=[.!?])\s+/)) speakPart(sentence, generation, stats, local)
 }
 async function* responseEvents(data, signal) {
   const r = await fetch("/stream", {
@@ -102,7 +146,10 @@ async function* responseEvents(data, signal) {
       rest = rows.pop()
       for (const row of rows) {
         const part = JSON.parse(row)
-        if (part.error) throw Error(part.error)
+        if (part.error) {
+          if (part.offline) reachable(false)
+          throw Error(part.error)
+        }
         yield part
         if (part.done) return
       }
@@ -128,7 +175,7 @@ function wantsFrame(text, mode) {
   )
 }
 function sceneChanged() {
-  // A tiny local luminance thumbnail avoids repeatedly sending an unchanged worktop.
+  // A tiny local RGB thumbnail avoids repeatedly sending an unchanged worktop.
   if (!view || $("video").readyState < 2) return false
   const c = document.createElement("canvas")
   c.width = 32
@@ -139,7 +186,12 @@ function sceneChanged() {
   let change = 0
   if (previousFrame) {
     for (let i = 0; i < pixels.length; i += 4) {
-      if (Math.abs(pixels[i + 1] - previousFrame[i + 1]) > 18) change++
+      if (
+        Math.abs(pixels[i] - previousFrame[i]) > 18 ||
+        Math.abs(pixels[i + 1] - previousFrame[i + 1]) > 18 ||
+        Math.abs(pixels[i + 2] - previousFrame[i + 2]) > 18
+      )
+        change++
     }
     if (change < 16 && Date.now() - lastFrameTime < 90000) return false
   }

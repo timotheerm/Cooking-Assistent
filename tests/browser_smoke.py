@@ -78,7 +78,7 @@ def test_ui():
             page.reload()
             assert "2 of 4" in page.text_content("#step")
             assert page.locator(".clock").count() == 1
-            page.click("#clocks button")
+            page.locator("#clocks button").first.click()
             page.click("#sound")
             server.link = None
             page.click("#add")
@@ -87,9 +87,40 @@ def test_ui():
             page.fill("#label", "Test")
             page.click("#newTimer button")
             page.wait_for_selector(".expired")
-            page.click("#clocks button")
+            page.locator("#overdue", has_text="Test").wait_for()
+            page.reload()
+            page.locator("#overdue", has_text="Test").wait_for()
+            page.click("#sound")
+            page.get_by_role("button", name="+1 min · Test timer").click()
+            assert 56 < page.evaluate("remaining(state.timers[0])") <= 60
+            assert not page.locator(".expired").count()
+            assert page.inner_text("#overdue") == ""
+            page.evaluate("state.timers[0].end = Date.now()-100;tick()")
+            page.locator("#overdue", has_text="Test").wait_for()
+            page.locator("#clocks button").first.click()
             page.set_viewport_size({"width": 390, "height": 844})
             assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
+            # A damaged menu entry should not erase a clock on reload.
+            page.click('[data-min="5"]')
+            page.evaluate("""() => {
+                const old=JSON.parse(localStorage.getItem(store))
+                old.index=-1
+                old.steps=[null]
+                old.timers.push(old.timers[0],null,{end:123})
+                localStorage.setItem(store,JSON.stringify(old))
+            }""")
+            page.reload()
+            assert page.locator(".clock").count() == 1
+            assert "1 of 4" in page.text_content("#step")
+            # Restricted storage must not block startup or a live timer.
+            page.add_init_script("""Object.defineProperty(window,"localStorage",{
+                get(){throw new DOMException("Blocked","SecurityError")}
+            })""")
+            page.reload()
+            page.wait_for_selector("#temporary")
+            page.click("#sound")
+            page.click('[data-min="1"]')
+            assert page.locator(".clock").count() == 1
             assert not errors, errors
             print(
                 "PASS: preview, JPEG, answer, voice-command parser, persistence, offline alarm, mobile fit"

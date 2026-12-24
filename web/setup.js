@@ -23,16 +23,33 @@ async function ping() {
     if (target === paired) reachable(false)
   }
 }
-setInterval(ping, 30000)
+// Leave an online relay alone between checks. After an outage, detect recovery sooner.
+let pinging = false
+async function probe() {
+  if (pinging || !paired) return
+  pinging = true
+  try {
+    await ping()
+  } finally {
+    pinging = false
+  }
+}
+setInterval(() => {
+  if (!$("connect").classList.contains("active")) probe()
+}, 6000)
+setInterval(probe, 30000)
+window.addEventListener("online", probe)
 function pairing(ip) {
   paired = ip
   reachable(false)
-  ping()
+  probe()
   $("paired").textContent = solo ? "Local model" : ip ? "Saved desktop · " + ip : "No desktop saved"
   $("test").disabled = $("forget").disabled = !ip
   if (!paired) {
     setWatch(false)
     historyLog = []
+    lastAnswer = ""
+    clearGuideAudio()
   }
   setBusy()
 }
@@ -46,6 +63,8 @@ $("pair").onsubmit = async (e) => {
     cancelTurn()
     setWatch(false)
     historyLog = []
+    lastAnswer = ""
+    clearGuideAudio()
     pairing(r.ip)
     $("networkStatus").textContent = "Paired. Try a question or run the connection test."
   } catch (e) {
@@ -96,10 +115,10 @@ function large(active) {
   document.body.classList.toggle("large", active)
   $("large").setAttribute("aria-pressed", active)
 }
-large(localStorage.getItem("mise-large") === "true")
+large(settings.getItem("mise-large") === "true")
 $("large").onclick = () => {
   const active = !document.body.classList.contains("large")
-  localStorage.setItem("mise-large", String(active))
+  settings.setItem("mise-large", String(active))
   large(active)
 }
 function checks() {
@@ -185,7 +204,7 @@ $("bench").onclick = async () => {
   $("copy").disabled = true
   $("copy").textContent = "Copy results"
   const notes = [
-    "Mise 0.2 · " + (solo ? "Solo" : "Kitchen"),
+    "Mise 0.3 · " + (solo ? "Solo" : "Kitchen"),
     "Snapshots · " + $("frameMode").value + " / " + $("detail").value + " px",
   ]
   const status = (msg) => ($("report").textContent = [...notes, msg].join("\n"))

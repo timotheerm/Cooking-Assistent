@@ -12,7 +12,7 @@ async function refreshDevices() {
     ["mics", "audioinput"],
   ]) {
     const target = $(id),
-      chosen = target.value || localStorage.getItem(id)
+      chosen = target.value || settings.getItem(id)
     target.replaceChildren(new Option("System default", ""))
     devices
       .filter((d) => d.kind === kind && d.deviceId)
@@ -57,7 +57,7 @@ function cameraOff() {
   setBusy()
 }
 $("cams").onchange = () => {
-  localStorage.setItem("cams", $("cams").value)
+  settings.setItem("cams", $("cams").value)
   cameraOff()
 }
 $("camera").onclick = async () => {
@@ -104,6 +104,40 @@ let floor = 0.005,
   voiced = 0,
   lastMeter = 0,
   pausedUntil = 0
+// Calibrate only on request. The sample contains 100 levels, no audio buffers.
+let noiseLevels = null,
+  noiseTimeout = null
+const noiseHelp = $("noiseNote").textContent
+function finishNoise(message) {
+  clearTimeout(noiseTimeout)
+  noiseLevels = null
+  $("noise").disabled = !handsFree
+  $("noiseNote").textContent = message
+  discardClip()
+}
+function sampleLevel(rms) {
+  noiseLevels.push(rms)
+  if (noiseLevels.length < 100) return
+  noiseLevels.sort((a, b) => a - b)
+  const typical = noiseLevels[49]
+  if (typical > 0.075) {
+    finishNoise("Very loud background. Move the mic closer or select Only while holding Space.")
+    return
+  }
+  floor = typical
+  finishNoise("Noise measured. Try a short command with the fan still on.")
+}
+$("noise").onclick = () => {
+  if (!handsFree || noiseLevels) return
+  $("stop").click()
+  noiseLevels = []
+  $("noise").disabled = true
+  $("noiseNote").textContent = "Measuring now. Stay quiet for two seconds."
+  noiseTimeout = setTimeout(() => finishNoise("No microphone signal. Check your input device."), 5500)
+}
+$("devices").addEventListener("close", () => {
+  if (noiseLevels) finishNoise("Measurement cancelled.")
+})
 function discardClip() {
   recording = false
   frames = []
@@ -114,6 +148,8 @@ function discardClip() {
 function micOff() {
   micEpoch++
   handsFree = false
+  floor = 0.005
+  finishNoise(noiseHelp)
   press = false
   if (worklet) {
     worklet.port.onmessage = null
@@ -132,7 +168,7 @@ function micOff() {
   $("voice").textContent = voiceReady ? "Ready · English" : "Loading voice models"
 }
 $("mics").onchange = () => {
-  localStorage.setItem("mics", $("mics").value)
+  settings.setItem("mics", $("mics").value)
   micOff()
 }
 function waveClip(chunks, rate) {
@@ -177,6 +213,12 @@ function finishClip() {
   if (enough && !processing) recognise(waveClip(samples, ctx.sampleRate), micEpoch)
 }
 function handleAudio({ samples, rms }) {
+  if (noiseLevels) {
+    if (speaking || performance.now() < pausedUntil)
+      finishNoise("Measurement interrupted. Try again when quiet.")
+    else sampleLevel(rms)
+    return
+  }
   const now = performance.now()
   const manual = $("listenMode").value === "button"
   const blocked =
@@ -262,6 +304,8 @@ $("mic").onclick = async () => {
     }
     source.connect(worklet)
     handsFree = true
+    $("noise").disabled = false
+    $("noiseNote").textContent = "Keep the fan running and stay quiet during the check."
     $("mic").textContent = "Stop listening"
     $("mic").classList.add("active")
     $("mic").setAttribute("aria-pressed", "true")
@@ -292,7 +336,7 @@ document.addEventListener("keydown", (e) => {
   )
     return
   e.preventDefault()
-  if (e.repeat || processing) return
+  if (e.repeat || processing || noiseLevels) return
   cancelTurn()
   discardClip()
   press = true
@@ -318,11 +362,11 @@ function cameraLabel() {
 for (const id of ["frameMode", "detail", "sensitivity", "pauseLength", "interrupt", "listenMode"]) {
   const node = $(id),
     key = "mise-" + id
-  const stored = localStorage.getItem(key)
+  const stored = settings.getItem(key)
   if (node.type === "checkbox") node.checked = stored === "true"
   else if ([...node.options].some((o) => o.value === stored)) node.value = stored
   node.onchange = () => {
-    localStorage.setItem(key, node.type === "checkbox" ? String(node.checked) : node.value)
+    settings.setItem(key, node.type === "checkbox" ? String(node.checked) : node.value)
     cameraLabel()
   }
 }

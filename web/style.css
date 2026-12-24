@@ -363,7 +363,7 @@ video:not(.on),
 #mic.active,
 #next,
 #ask + button,
-.expired button {
+.expired button:not(.outline) {
   background: var(--accent);
 }
 .current {
@@ -796,4 +796,22 @@ body.large .presets {
   body.large .divider {
     display: none;
   }
+}
+
+#overdue:not(:empty) {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  max-height: 25vh;
+  overflow: auto;
+}
+.notice,
+#overdue:not(:empty) {
+  padding: 12px 18px;
+  margin-bottom: 12px;
+  color: white;
+  background: #983518;
+  font-weight: 700;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
 }

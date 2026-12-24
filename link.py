@@ -4,6 +4,7 @@ import base64
 import http.client
 import ipaddress
 import json
+import queue
 import secrets
 import statistics
 import threading
@@ -14,6 +15,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from cryptography.fernet import Fernet, InvalidToken
 
 LAN_PORT = 8791
+CONNECT_SECONDS = 3
+HEARTBEAT_SECONDS = 2
+STALL_SECONDS = 9
 LOCAL = "127.0.0.1"
 NETWORKS = [
     ipaddress.ip_network(n)
@@ -79,6 +83,50 @@ class Handler(BaseHTTPRequestHandler):
         return self.rfile.read(size)
 
 
+def with_heartbeats(server, data):
+    """Let slow, healthy generations outlive a short network timeout."""
+    # The model produces at most 100 tokens. The queue lives for one generation.
+    events = queue.SimpleQueue()
+    stopped = threading.Event()
+
+    def produce():
+        try:
+            with closing(server.stream(data)) as stream:
+                for event in stream:
+                    if stopped.is_set():
+                        return
+                    events.put(event)
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            RuntimeError,
+            http.client.HTTPException,
+        ) as exc:
+            print("Model stream stopped:", type(exc).__name__)
+            events.put({"error": "Model interrupted. Please try again."})
+        finally:
+            events.put(None)
+
+    worker = threading.Thread(target=produce, daemon=True)
+    worker.start()
+    try:
+        while True:
+            try:
+                event = events.get(timeout=HEARTBEAT_SECONDS)
+            except queue.Empty:
+                yield {"heartbeat": True}
+                continue
+            if event is None:
+                return
+            yield event
+    finally:
+        stopped.set()
+        if worker.is_alive() and data.get("job"):
+            server.cancel(data["job"])
+
+
 class Relay(Handler):
     def do_POST(self):
         try:
@@ -91,7 +139,12 @@ class Relay(Handler):
             op = packet["op"]
             if op == "stream":
                 self.begin_stream()
-                with closing(self.server.stream(packet["data"])) as events:
+                stream = (
+                    with_heartbeats(self.server, packet["data"])
+                    if packet.get("heartbeat")
+                    else self.server.stream(packet["data"])
+                )
+                with closing(stream) as events:
                     for index, event in enumerate(events):
                         response = json.dumps(
                             {"id": rid, "seq": index, "event": event}
@@ -104,12 +157,12 @@ class Relay(Handler):
             elif op == "ask":
                 result = self.server.ask(packet["data"])
             elif op == "ping":
-                result = {"ok": True}
+                result = {"ok": True, "heartbeat": True}
             else:
                 raise ValueError()
             response = json.dumps({"id": rid, "result": result}).encode()
             self.send(box.encrypt(response), "application/octet-stream")
-        except (BrokenPipeError, ConnectionResetError):
+        except OSError:
             return
         except (ValueError, KeyError, TypeError, InvalidToken):
             self.send(b"{}", status=403)
@@ -148,6 +201,7 @@ class Link:
         if not private(ip):
             raise ValueError("Use a local IPv4 address")
         self.ip, self.port, self.box = ip, port, Fernet(key.encode())
+        self.heartbeat = False
 
     def call(self, op, data=None):
         rid = secrets.token_hex(16)
@@ -158,15 +212,24 @@ class Link:
         answer = json.loads(self.box.decrypt(raw, ttl=120))
         if answer.get("id") != rid:
             raise ValueError("Response mismatch")
-        return answer["result"]
+        result = answer["result"]
+        if op == "ping":
+            # Pairing and regular pings negotiate support with older desktops.
+            self.heartbeat = result.get("heartbeat", False) is True
+        return result
 
     def stream(self, data):
         rid = secrets.token_hex(16)
+        heartbeat = self.heartbeat
         body = self.box.encrypt(
-            json.dumps({"id": rid, "op": "stream", "data": data}).encode()
+            json.dumps(
+                {"id": rid, "op": "stream", "data": data, "heartbeat": heartbeat}
+            ).encode()
         )
-        conn = http.client.HTTPConnection(self.ip, self.port, timeout=95)
+        conn = http.client.HTTPConnection(self.ip, self.port, timeout=CONNECT_SECONDS)
         try:
+            conn.connect()
+            conn.sock.settimeout(STALL_SECONDS if heartbeat else 95)
             conn.request("POST", "/rpc", body)
             with conn.getresponse() as res:
                 if res.status != 200:
@@ -181,6 +244,8 @@ class Link:
                     if packet.get("id") != rid or packet.get("seq") != i:
                         raise ValueError("Unexpected event")
                     event = packet["event"]
+                    if heartbeat and event == {"heartbeat": True}:
+                        continue
                     yield event
                     if event.get("done") or "error" in event:
                         return

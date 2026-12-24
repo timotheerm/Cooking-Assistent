@@ -23,6 +23,26 @@ Use the same build and browser throughout. Plug both computers in, keep the dash
 
 Hands-free timing starts **after** the end-of-speech pause, normally 480 ms. Built-in checks use a synthetic voice and chart. A successful result does not verify physical devices. Medians use up to 30 completed requests in this tab, grouped by type. Missing timings are skipped. A warm repeated prompt or identical photo can benefit from caching.
 
+## 0.3 measurements and regressions
+
+On a shared Linux CPU, Chromium sent six different typed local recipe commands through the dashboard using real Piper speech. Each pass stopped playback after first audio. The comparison used the 0.2 checkout and the 0.3 changes in succession. A second 0.3 run used the included test script.
+
+| Median time to first audio | 0.2 | 0.3 | 0.3 repeat experiment |
+| --- | ---: | ---: | ---: |
+| Six commands on first use | 1,850 ms | 290 ms | 485 ms |
+| Same six again | 1,640 ms | 4.5 ms | 2 ms |
+| Same six a third time | 1,490 ms | 3.5 ms | 2.5 ms |
+
+The browser now speaks local instructions one sentence at a time and prepares only one sentence ahead. Repeats can reuse decoded audio within an 8 MiB tab cache. These figures measure scheduling of browser playback. Speech recognition, OS output and wireless latency are excluded. Results vary with CPU load. Backend changes to Piper thread counts showed no consistent advantage in a small trial, so the existing default remains.
+
+A 12-phrase Piper-to-Whisper test with clean and noisy versions matched 23 of 24 keyword checks. The noisy “Stop listening” became “Start listening”. Both now turn off an active microphone locally. The browser test verifies that repeating the phrase cannot reactivate it. This handles that one confusion, not all possible transcription errors. Check the microphone button.
+
+A separate real Solo run with synthetic devices set a five-minute timer from speech. A camera question reached first audio in 17.26 s. A generated answer about thyme began speaking in 22.11 s and finished generating in 26.57 s. Cancellation and a follow-up question both worked. This shows why local recipe timing cannot predict open-ended vision or chat performance. Check the actual GPU and camera.
+
+Network tests use shorter deadlines to exercise healthy slow generation, stalled links, cancellation on a broken stream and reconnection. After a successful ping between 0.3 peers, the desktop sends an encrypted heartbeat every two seconds of silence. The kitchen uses a three-second connection timeout and a nine-second read timeout. The 95-second read timeout remains for older peers before negotiation. An interrupted request is never replayed automatically.
+
+Browser tests exercise named extensions, simultaneous expiry, reload with expired alarms, replay without repeating actions, corrupt or blocked browser storage, noise measurement, RGB changes, manual frame privacy, speech order and cancellation. The audio test uses silent buffers. The optional latency test uses local Piper.
+
 ## What was exercised during 0.2 development
 
 - Python transport tests cover pairing, request origin, replay rejection, partial responses, interruption, cancellation and another request after cancellation.
@@ -44,11 +64,13 @@ python -m pip install playwright
 python -m playwright install chromium
 python tests/browser_smoke.py
 python tests/browser_flow.py
+python tests/browser_audio.py
 ```
 
 The above commands use local fixtures and require no model downloads. These optional tests load real models and can download several GB. Run one at a time with the regular assistant stopped. Review the printed results as well as the exit code.
 
 ```sh
+python tests/check_latency.py
 python tests/check_speech.py
 python tests/check_vision.py
 python tests/check_vision.py --light

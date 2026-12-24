@@ -33,6 +33,14 @@
       </div>
     </header>
     <main>
+      <p class="notice" role="alert" hidden id="temporary">
+        Browser storage unavailable. Keep this tab open. Changes to timers and steps may be lost on
+        reload.
+      </p>
+      <p class="notice" role="alert" hidden id="recovery">
+        Could not read the previous session. Check your timers and set any missing ones again.
+      </p>
+      <div id="overdue" role="alert" aria-atomic="true"></div>
       <div class="heading">
         <div>
           <p class="eyebrow">Dinner for 3–4</p>
@@ -176,7 +184,10 @@
           <li>“Switch to duck” or “Ingredients for the gratin”</li>
           <li>“Set a timer for 1 minute and 30 seconds for carrots”</li>
           <li>“Check the carrots timer” or “Cancel the carrots timer”</li>
-          <li>“Look at these slices. Are they even?”</li>
+          <li>“Add two minutes to the carrots timer”</li>
+          <li>Say “Check this” for a step check. Manual mode requires the button.</li>
+          <li>“Say that again” repeats the answer without repeating the action</li>
+          <li>“Stop watching”, “Stop camera” or “Mute the microphone”</li>
         </ul>
         <p>
           Escape stops a reply. With listening on, click the page background and hold Space to speak.
@@ -234,6 +245,12 @@
           <option value="0.042">Low · noisy kitchen</option>
         </select></label
       >
+      <button class="outline" id="noise" aria-describedby="noiseNote" disabled>
+        Measure room noise · 2 s
+      </button>
+      <p id="noiseNote" role="status">
+        Start listening first. Leave the fan running and stay quiet during the check.
+      </p>
       <label
         >Wait after speech<select id="pauseLength">
           <option value="24">Short · 480 ms</option>

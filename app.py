@@ -178,9 +178,24 @@ class Kitchen(Handler):
             return
         try:
             for item in target.stream(data):
-                emit(item)
-        except (BrokenPipeError, ConnectionResetError):
-            return
+                try:
+                    emit(item)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+        except TimeoutError:
+            emit(
+                {
+                    "error": "Desktop connection timed out. Check Wi-Fi and try again. Timers still work.",
+                    "offline": True,
+                }
+            )
+        except ConnectionError:
+            emit(
+                {
+                    "error": "Desktop connection interrupted. Check the desktop window and Wi-Fi. Timers still work.",
+                    "offline": True,
+                }
+            )
         except Exception as exc:  # noqa: BLE001 - handle relay and transport failures without leaking payloads
             print("Stream failed:", type(exc).__name__)
             emit(

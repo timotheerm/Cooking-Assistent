@@ -2,32 +2,68 @@
 const $ = (id) => document.getElementById(id)
 const store = "mise-service-v1"
 const blank = () => ({ index: 0, steps: menu.map(() => 0), timers: [] })
+// A blocked or full browser store must not disable live timers and device controls.
+const memory = new Map()
+const settings = {
+  getItem(key) {
+    if (memory.has(key)) return memory.get(key)
+    try {
+      return localStorage.getItem(key)
+    } catch {
+      $("temporary").hidden = false
+      return null
+    }
+  },
+  setItem(key, value) {
+    memory.set(key, value)
+    try {
+      localStorage.setItem(key, value)
+    } catch {
+      $("temporary").hidden = false
+    }
+  },
+}
 function restore() {
+  const recovered = blank()
   try {
-    const old = JSON.parse(localStorage.getItem(store))
-    if (
-      !old ||
-      !Number.isInteger(old.index) ||
-      !menu[old.index] ||
-      !Array.isArray(old.steps) ||
-      old.steps.length !== menu.length ||
-      !old.steps.every((n, i) => Number.isInteger(n) && n >= 0 && n <= menu[i][2].length) ||
-      !Array.isArray(old.timers)
-    )
-      return blank()
-    old.timers = old.timers.filter(
-      (t) => t && typeof t.name === "string" && /^t[0-9a-f-]{36}$/i.test(t.id) && Number.isFinite(t.end),
-    )
-    return old
+    const old = JSON.parse(settings.getItem(store))
+    if (!old) return recovered
+    if (Number.isInteger(old.index) && menu[old.index]) recovered.index = old.index
+    if (Array.isArray(old.steps) && old.steps.length === menu.length) {
+      recovered.steps = old.steps.map((n, i) =>
+        Number.isInteger(n) && n >= 0 && n <= menu[i][2].length ? n : 0,
+      )
+    }
+    // Timers are independent of menu progress. Retain every valid deadline.
+    const seen = new Set()
+    for (const t of Array.isArray(old.timers) ? old.timers : []) {
+      if (
+        !t ||
+        !/^t[0-9a-f-]{36}$/i.test(t.id) ||
+        seen.has(t.id) ||
+        typeof t.name !== "string" ||
+        !Number.isFinite(t.end)
+      )
+        continue
+      seen.add(t.id)
+      recovered.timers.push({
+        id: t.id,
+        name: t.name,
+        end: t.end,
+        rang: t.rang === true && t.end <= Date.now(),
+      })
+    }
   } catch {
-    return blank()
+    $("recovery").hidden = false
   }
+  return recovered
 }
 let state = restore()
-const save = () => localStorage.setItem(store, JSON.stringify(state))
+const save = () => settings.setItem(store, JSON.stringify(state))
 const dish = () => menu[state.index]
 const instruction = () =>
   dish()[2][state.steps[state.index]] || "Dish complete. Select another dish to continue."
+let lastAnswer = ""
 let historyLog = [],
   paired = "",
   voiceReady = false,
@@ -43,12 +79,14 @@ let lastWarning = "",
   lastTime = 0,
   watchEpoch = 0
 
-async function api(path, data = {}, timeout = 100000) {
+async function api(path, data = {}, timeout = 100000, signal = null) {
   const r = await fetch("/" + path, {
     method: "POST",
     headers: { "X-Mise": "1" },
     body: data instanceof Blob ? data : JSON.stringify(data),
-    signal: AbortSignal.timeout(timeout),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeout)])
+      : AbortSignal.timeout(timeout),
   })
   if (path === "speak" && r.ok) return r.blob()
   const result = await r.json()
@@ -75,7 +113,8 @@ function reply(text) {
   say(text)
 }
 function elapsed(start) {
-  return ((performance.now() - start) / 1000).toFixed(2) + "s"
+  const seconds = (performance.now() - start) / 1000
+  return seconds.toFixed(seconds < 0.1 ? 3 : 2) + "s"
 }
 $("stop").onclick = () => {
   cancelTurn()
@@ -165,9 +204,12 @@ $("reset").onclick = () => {
     setWatch(false)
     setBusy()
     historyLog = []
+    lastAnswer = ""
+    clearGuideAudio()
     timings.length = 0
     measurement = null
     $("perf").textContent = "Waiting for first question"
+    $("recovery").hidden = true
     state = blank()
     $("messages").replaceChildren()
     render()
@@ -219,6 +261,7 @@ function clock(t) {
 function tick() {
   $("arm").hidden = !state.timers.length || ctx?.state === "running"
   const alerts = []
+  const expired = []
   const box = $("clocks")
   for (const t of state.timers) {
     let el = $(t.id)
@@ -231,7 +274,12 @@ function tick() {
         btn = document.createElement("button")
       label.textContent = t.name
       btn.onclick = () => removeTimer(t)
-      el.append(label, document.createElement("strong"), btn)
+      const extend = document.createElement("button")
+      extend.textContent = "+1 min"
+      extend.className = "outline"
+      extend.setAttribute("aria-label", "+1 min · " + t.name + " timer")
+      extend.onclick = () => reply(extendTimer(t, 60))
+      el.append(label, document.createElement("strong"), btn, extend)
       box.append(el)
     }
     const done = !remaining(t)
@@ -243,15 +291,19 @@ function tick() {
       el.children[2].textContent = action
       el.children[2].setAttribute("aria-label", action + " " + t.name + " timer")
     }
+    if (done) expired.push(t.name)
     if (done && !t.rang) {
       alerts.push(t.name)
       t.rang = true
-      save()
     }
   }
   if (!state.timers.length && box.textContent !== "No active timers")
     box.textContent = "No active timers"
+  const overdue = $("overdue")
+  const message = expired.length ? "Timer finished · " + expired.join(", ") : ""
+  if (overdue.textContent !== message) overdue.textContent = message
   if (alerts.length) {
+    save()
     cancelTurn()
     pausedUntil = performance.now() + 900
     beep()
@@ -291,8 +343,8 @@ document
   .querySelectorAll("[data-min]")
   .forEach((b) => (b.onclick = () => reply(startTimer(60 * Number(b.dataset.min)))))
 setInterval(tick, 500)
-function command(text) {
-  let s = text
+function normalise(text) {
+  return text
     .toLowerCase()
     .replace(/’/g, "'")
     .replace(/[.,?!]+$/g, "")
@@ -301,8 +353,12 @@ function command(text) {
     .replace(/^(?:please |could you |can you )/, "")
     .replace(/ please$/, "")
     .trim()
+}
+const repeatRequest = /^(?:repeat(?: that| (?:the |your )?last answer)?|say that again)$/
+function command(text) {
+  const s = normalise(text)
   if (
-    /^(what('s| is) next|what (should|shall|do) i (do )?next|read( the)?( current)? step|repeat( that)?|next instruction)$/.test(
+    /^(what('s| is) next|what (should|shall|do) i (do )?next|read( the)?( current)? step|repeat( the)? step|next instruction)$/.test(
       s,
     )
   )
@@ -311,6 +367,25 @@ function command(text) {
   if (/^(back|previous step)$/.test(s)) return move(-1)
   if (/^(start|set) (the )?(suggested|recommended) timer$/.test(s)) return suggestTimer()
   if (/^(what (should|can) i do while i wait|while i wait)$/.test(s)) return whileWaiting()
+  // Under fan noise Whisper can mishear "stop listening" as "start listening".
+  // A voice command can turn capture off. Only a user click can turn it back on.
+  if (/^(?:start|resume) listening$/.test(s)) {
+    if (handsFree) micOff()
+    return "Microphone off. Click Start listening to resume."
+  }
+  if (/^(?:(?:pause|stop) listening|mute (?:the |my )?(?:mic|microphone))$/.test(s)) {
+    micOff()
+    return "Microphone off. Click Start listening to resume."
+  }
+  if (/^(?:stop|turn off) (?:the )?camera$/.test(s)) {
+    cameraOff()
+    return "Camera and Watch off."
+  }
+  if (/^(?:stop watching|turn off watch)$/.test(s)) {
+    setWatch(false)
+    return "Watch off."
+  }
+  if (repeatRequest.test(s)) return lastAnswer || "No previous answer yet."
   const timer = timerCommand(s)
   if (timer !== null) return timer
   if (/^(stop|stop talking|quiet)$/.test(s)) {
@@ -353,16 +428,35 @@ async function ask(
     awake()
     cancelTurn()
     line(text, "You")
-    const answer = forceFrame ? null : command(text)
+    const check =
+      /^(?:(?:hey )?(?:mise|chef)[, ]+)?(?:please )?(?:check this|check my work|check the current step)(?: please)?[.!?]*$/i.test(
+        text.trim(),
+      )
+    if (check && view && $("frameMode").value !== "manual") forceFrame = true
+    const answer = forceFrame
+      ? null
+      : check
+        ? view
+          ? "Manual camera mode. Press Check this to send one photo."
+          : "Start the camera before asking me to check your work."
+        : command(text)
     if (answer !== null) {
       const m = (measurement = { start: started, stt: transcription, kind: "Local command" })
       recordTiming(m)
       showStats(m)
+      // Replaying an action must never execute it again.
+      const replay = repeatRequest.test(normalise(text))
+      if (!replay) lastAnswer = answer
       line(answer)
-      say(answer, m)
+      if (answer !== "Stopped.") say(answer, m, !replay)
       return
     }
     if (!paired) {
+      say(
+        solo
+          ? "The model is still offline."
+          : "Desktop not connected. You can still ask for recipe steps and timers.",
+      )
       line(
         solo
           ? "The local model isn't ready yet. Check the console for download progress."
@@ -388,7 +482,7 @@ async function ask(
     unsaid = "",
     bubble = null
   try {
-    const context = recipeContext(text)
+    const context = attach && !forceFrame && !background ? "" : recipeContext(text)
     $("perf").textContent = background
       ? "Checking camera…"
       : attach
@@ -396,9 +490,9 @@ async function ask(
         : "Asking without a photo…"
     const payload = {
       job: request.id,
-      question: text,
+      question: forceFrame ? checkPrompt : text,
       context,
-      history: background ? [] : historyLog,
+      history: background || (attach && !forceFrame) ? [] : historyLog,
       image: attach ? snapshot(background) : null,
       watch: background,
       coach: forceFrame,
@@ -408,6 +502,7 @@ async function ask(
       if (part.delta) {
         result += part.delta
         if (!stats.first) {
+          reachable(true)
           stats.first = elapsed(started)
           showStats(stats)
         }
@@ -448,6 +543,7 @@ async function ask(
           line(result, "Watch")
           say(result, stats)
         } else {
+          if (!part.truncated) lastAnswer = result
           $("announce").textContent = result
           if (part.truncated) bubble.textContent += " …"
           else speakPart(unsaid, token, stats)
@@ -459,9 +555,12 @@ async function ask(
   } catch (e) {
     if (id === turn) {
       $("perf").textContent = "No complete answer"
+      stopSpeech()
       if (bubble) bubble.textContent += " [interrupted]"
       line(e.message, "Connection")
       if (background) setWatch(false)
+      if (!background && !request.controller.signal.aborted)
+        say("I lost the answer. Please try again. Timers still work.")
     }
   } finally {
     if (id === turn) {
@@ -477,13 +576,8 @@ $("question").onsubmit = (e) => {
   if (query) ask(query)
   $("ask").value = ""
 }
-$("look").onclick = () =>
-  ask(
-    "Check this view against the current step. What should I adjust, if anything?",
-    false,
-    performance.now(),
-    true,
-  )
+const checkPrompt = "Check this view against the current step. What should I adjust, if anything?"
+$("look").onclick = () => ask("Check this", false, performance.now(), true)
 function setWatch(active) {
   if (job?.background) cancelTurn()
   previousFrame = null
@@ -510,6 +604,7 @@ setInterval(() => {
     !speaking &&
     !busy &&
     !recording &&
+    !noiseLevels &&
     !processing &&
     !document.hidden &&
     Date.now() - lastTime >= 90000 &&

@@ -5,7 +5,7 @@ set "DEPS=kitchen"
 if "%1"=="desktop" set "DEPS=desktop"
 set "ENV_DIR=%HOME_DIR%\%DEPS%-v1"
 set "PYTHONUTF8=1"
-echo Mise 0.2 - %1 %2
+echo Mise 0.3 - %1 %2
 echo Leave this window open. First launch downloads local components.
 set "UV=%HOME_DIR%\uv.exe"
 if not exist "%HOME_DIR%" mkdir "%HOME_DIR%"
